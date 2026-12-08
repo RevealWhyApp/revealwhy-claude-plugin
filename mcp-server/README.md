@@ -1,9 +1,11 @@
 # @revealwhy/mcp-server
 
-**Ask Claude why your website isn't converting.** This is a Model Context Protocol server for
-[RevealWhy](https://revealwhy.com). It gives Claude Code, Claude Desktop and any MCP client access to
-your site's behavioural analytics (reads, plus a few scoped write actions; see Security): grounded CRO findings, drop-off and journeys, attention and content
-engagement, conversions and goals, A/B test verdicts, and AI-agent traffic.
+**Find what stops people on your website, fix it, and check that the fix held.** This is a Model Context
+Protocol server for [RevealWhy](https://revealwhy.com). It lets Claude Code, Claude Desktop and any MCP client run
+RevealWhy's test visitors on your site (a computer and two phones), read the problems they found, each with fix
+instructions, send them to GitHub or Notion, and re-test after a fix. It also reads your site's recorded real
+visits and the findings from them: drop-off and journeys, conversions and goals, A/B test verdicts and AI-agent
+traffic. It reads, plus scoped write actions the owner approves; see Security.
 
 > Using Claude Code? Install the **RevealWhy plugin** instead (`/plugin marketplace add RevealWhyApp/revealwhy-claude-plugin`,
 > then `/plugin install revealwhy@revealwhy`). It bundles this server with ready-made audit skills.
@@ -39,7 +41,7 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (99: 61 read-only, 33 writes, 5 that connect without a key)
+## Tools (106: 61 read-only, 40 writes, 5 that connect without a key)
 
 Every tool except the connect-without-a-key tools (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`,
 `add_product`) takes an optional `projectId`, which defaults to `REVEALWHY_PROJECT_ID`.
@@ -106,16 +108,17 @@ never implied by `manage:project`, and only work while the person who made the k
 | Step | Tool | What it does |
 |---|---|---|
 | 1 Your website | `add_product` (free start) | A product is made by a person; this starts a free one the person approves in the browser |
-| | `get_ownership_record`, `check_ownership` | The record the owner publishes to prove the site is theirs, and a check. The agent cannot prove it for them |
+| | `get_ownership_record`, `start_ownership_proof`, `check_ownership` | The record to publish to prove the site is the owner's (the agent starts it and, if it works on the site's code, adds the meta tag itself; a DNS record is the person's), and a check that never proves anything by itself |
+| | `allow_on_own_address` | Spec 19.144: with the owner's confirm permission (`write:confirm`), lets test visitors sign in, fill in forms and pay with test cards on the site's own address; the server's warning first, a fresh proof needed; shown to the owner as done by the agent, who can turn it off |
 | | `list_test_copies`, `add_test_copy` | Test copies of the site. Declaring one a test copy is the owner's statement in the app |
-| 2 Who uses it | `list_kinds`, `add_kind`, `describe_kind`, `set_trait_card` | Kinds of user and their cards (never accessibility needs; never replacing a trait the owner set) |
-| 3 Their goals | `suggest_test_goals`, `add_test_goal`, `list_test_goals`, `confirm_test_goal` | Ideas stay unticked until picked; a goal is a draft until it is confirmed (`confirm_test_goal`, which needs an owner-approved key, or the owner in the app) |
-| 4 Test accounts | `make_tester`, `list_testers` | RevealWhy testers only: a RevealWhy address and an account RevealWhy makes. No password goes in or out |
+| 2 Who uses it | `list_kinds`, `add_kind`, `describe_kind`, `write_kind_profile`, `read_kind_profile`, `set_trait_card` | Kinds of user and their cards (never accessibility needs; never replacing a trait the owner set); `write_kind_profile` has RevealWhy write a kind's profile from its description (no model); it must be marked read before any test uses it: by the owner in the app, or (spec 19.144) by the agent with `read_kind_profile` under `write:confirm`, which shows the statements and a hash first and marks only that hash |
+| 3 Their goals | `suggest_test_goals`, `add_test_goal`, `list_test_goals`, `draft_goal_steps`, `confirm_test_goal` | Ideas stay unticked until picked; a test visitor writes a goal's steps (`draft_goal_steps`, which needs `write:setup` and `run:tests` and spends model money within the product's limits); a goal is a draft until it is confirmed (`confirm_test_goal`, which needs an owner-approved key with `write:confirm`, or the owner in the app) |
+| 4 Test accounts | `make_tester`, `list_testers`, `add_test_account`, `set_sign_in_service` | `make_tester`: a RevealWhy address and an account RevealWhy makes, no password goes in or out. `set_sign_in_service`: names the one hosted sign-in address (such as Auth0) a proved test copy's sign-in passes through, the only place test passwords may be typed besides the copy. `add_test_account`: a login the agent already holds from the owner's secret store; the password goes in once, is sealed by the server and never comes out |
 | | `name_test_thing`, `list_test_things` | Things on a test copy that tests may use |
 | 5 Review and run | `plan_test` | The estimate: tries, minutes, money, screen sizes, visitors, the month's spending, every refusal. Gives a `plan_id` |
 | | `start_test`, `stop_test`, `get_test_progress` | `start_test` is refused without the `plan_id` and starts exactly that plan |
 | | `check_preview` | A paid test of a preview address; needs a `plan_id` too |
-| Results | `get_test_results`, `list_test_issues`, `get_test_issue`, `why_could_not_tell` | As honest as the app: thin results give counts only, could-not-tell is never a pass, test visitors are simulated |
+| Results | `get_test_results`, `list_test_issues`, `get_test_issue`, `why_could_not_tell` | As honest as the app: thin results give counts only, could-not-tell is never a pass, test visitors are simulated. `get_test_issue` returns the finding page's own data (the Finding contract: headline, context, steps, expected vs happened, cause, fix, done when, the developer block), what holds it back, and a link to the page for its pictures and replay |
 | Fixing | `send_to_github`, `send_to_notion` | Preview first (what leaves RevealWhy, masked), then send with the preview's hash |
 | | `mark_fix_shipped`, `retest` | A fix is deployed; test it again |
 | Report | `get_test_report` | Markdown, from the same reads as the app |
@@ -152,6 +155,7 @@ never to upgrade them.
 | `REVEALWHY_API_KEY` | required (legacy `INSIGHTFLOW_API_KEY` accepted) |
 | `REVEALWHY_PROJECT_ID` | none; pass `projectId` per call |
 | `REVEALWHY_API_URL` | `https://beta.revealwhy.com` |
+| `REVEALWHY_APP_URL` | `https://my.revealwhy.com` (links to a problem's page, its pictures and replay) |
 | `REVEALWHY_MAX_RESPONSE_CHARS` | `60000` (larger results are truncated with a note) |
 | `REVEALWHY_FINDINGS_FIXTURE` | dev only: serve the findings tools from a local JSON file |
 
@@ -192,3 +196,11 @@ This repository is published from the RevealWhy monorepo; open issues here.
 - Keys are never logged. All traffic goes over HTTPS to the configured API URL only.
 
 MIT
+
+## API changes
+
+- **3 Dec 2026 (round 24):** `severity` on `GET /api/projects/:projectId/tests/issues` rows and on
+  `GET /api/projects/:projectId/tests/issues/:issueId` now follows the finding's state, as every founder screen says it:
+  a finding our own test caused (`ours`) or a page check is `minor`, and a finding that stops a goal is never `minor`.
+  List rows counted in What to change carry `to_change: true`. `GET /api/projects/:projectId/to-change` is the one
+  count of things to change (page checks included), ranked; the products list, Home and Progress counts read it.

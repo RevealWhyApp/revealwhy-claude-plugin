@@ -49,7 +49,9 @@ export interface ToolDef {
 export const isWriteTool = (def: ToolDef) => (def.method ?? "GET") !== "GET";
 
 /** The dashboard a link sends a person to (REVEALWHY_APP_URL, else the hosted app). */
-export const appUrl = () => (process.env.REVEALWHY_APP_URL || "https://my.revealwhy.com").replace(/\/+$/, "");
+/** The plugin's optional settings arrive blank or as a literal, unexpanded "${user_config.x}" when unset: both read as unset. */
+const setting = (v: string | undefined) => (v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : undefined);
+export const appUrl = () => (setting(process.env.REVEALWHY_APP_URL) || "https://my.revealwhy.com").replace(/\/+$/, "");
 
 const hostOf = (u: string) => { try { return new URL(u).hostname; } catch { return u; } };
 
@@ -903,13 +905,13 @@ export const TOOLS: ToolDef[] = [
     name: "sign_in",
     title: "Sign in to RevealWhy",
     description:
-      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals, test copies, schedules), write:accounts (RevealWhy test accounts), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
+      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
     scope: "none",
     method: "POST",
     input: {
       scopes: z
-        .array(z.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped"]))
-        .max(6)
+        .array(z.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm"]))
+        .max(7)
         .optional()
         .describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted."),
     },

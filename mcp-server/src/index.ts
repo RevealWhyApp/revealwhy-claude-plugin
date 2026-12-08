@@ -10,13 +10,14 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./catalog.js";
 import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
+import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.11.0";
+export const VERSION = "2.18.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -55,8 +56,11 @@ const FINDINGS_FIXTURE = env("FINDINGS_FIXTURE");
 const MAX_CHARS = Number(env("MAX_RESPONSE_CHARS")) || 60_000;
 
 const SETUP_HINT =
-  "No account yet? Call start_free: it starts a free project (no card) and connects this session. Otherwise set REVEALWHY_API_KEY to a scoped key (RevealWhy → your product → Keys (https://my.revealwhy.com/p/<product id>/keys), scopes read:analytics + read:findings; add write:findings for report_fix / set_finding_status) " +
+  "No account yet? Call start_free: it starts a free project (no card) and connects this session. Otherwise set REVEALWHY_API_KEY to a key: for the problems your tests find, a key for a coding agent (RevealWhy → your product → Settings → Coding agents); for recorded real visits, a key from Keys (https://my.revealwhy.com/p/<product id>/keys, scopes read:analytics + read:findings; add write:findings for report_fix / set_finding_status) " +
   "and REVEALWHY_PROJECT_ID to your project ID, then restart Claude Code.";
+
+/** The permissions only the owner's key for a coding agent carries (the server's TESTING_KEY_SCOPES): Keys never makes them. */
+const AGENT_KEY_ONLY_SCOPES = new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording"]);
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError } : {}) });
@@ -113,10 +117,19 @@ function explainHttpError(status: number, body: string, scope: string, retryAfte
       2,
     );
   }
+  // A key the person configured was made by an owner: refused, it was revoked or it ended (proof journey 29: it was
+  // told "No account yet? Call start_free", which never helps an owner's agent). A free start's key keeps the setup hint.
+  if (status === 401 && KEY_SOURCE === "env")
+    return `RevealWhy rejected the API key (401: ${detail}). An owner may have revoked it, or it ended. Ask an owner for a new key (RevealWhy → your product → Settings → Coding agents, or Keys), set REVEALWHY_API_KEY to it, then restart Claude Code.`;
   if (status === 401) return `RevealWhy rejected the API key (401: ${detail}). ${SETUP_HINT}`;
   // the experiment gate: a key asked for a change only the owner approves; relay the link, it is not a scope problem
   if (status === 403 && json?.error === "owner_confirm_required" && typeof json?.approveUrl === "string")
     return `The project owner must approve this (${typeof json?.action === "string" ? json.action : "change"}). Nothing changed yet. Send them this link: ${json.approveUrl}`;
+  // A permission only a key for a coding agent can hold (an owner makes it in Settings → Coding agents; Keys never can),
+  // or a route that takes only such a key (code not_owner_granted) or one holding every permission it needs
+  // (insufficient_scope): never send the agent to Keys for it, where the key it is told to make is refused again.
+  if (status === 403 && (AGENT_KEY_ONLY_SCOPES.has(scope) || json?.code === "not_owner_granted" || json?.code === "insufficient_scope"))
+    return `Access denied (403: ${detail}). This needs a key for a coding agent that the owner allowed to do this: an owner makes one in RevealWhy → your product → Settings → Coding agents.`;
   if (status === 403)
     return `Access denied (403: ${detail}). The key must belong to this project and carry the "${scope}" scope — create one under your product's Keys (https://my.revealwhy.com/p/<product id>/keys).`;
   if (status === 404) return `Not found (404: ${detail}). Check the project ID and any IDs passed to this tool.`;
@@ -209,8 +222,8 @@ const server = new McpServer(
   { name: "revealwhy", title: "RevealWhy", version: VERSION },
   {
     instructions:
-      "RevealWhy explains WHY visitors don't convert, grounded in real on-site behaviour. Start with get_project_status or get_report; " +
-      "use list_findings for what to fix. projectId is optional when REVEALWHY_PROJECT_ID is set. Honesty rules: always state a finding's " +
+      "RevealWhy finds what stops people on a website and how to fix it: test visitors try the site on a computer and two phones, each problem comes with fix instructions, and a re-test shows whether a fix held. " +
+      "For tests, start with get_test_results and list_test_issues (the flow below). For recorded real visits, start with get_project_status or get_report, and use list_findings for what to fix. projectId is optional when REVEALWHY_PROJECT_ID is set. Honesty rules: always state a finding's " +
       "basis and its certainty word (certaintyWord / certainty_word: A hunch, Likely, Confirmed, Proven) exactly as given, never upgraded, and never turn confidence into a percentage; " +
       "get_project_status counts real visits and AI walk-through visits apart (syntheticSessions; read its summary). " +
       "A finding with basis simulated is an AI walk-through (a simulated check), not visitor behaviour: call it that, and never give a rate, a persona split or a winning variant from it. An expectedLift with basis 'prior' is research, not a promise; surface unmet/unknown prerequisiteChecks. " +
@@ -219,9 +232,9 @@ const server = new McpServer(
       "(writes need a write:findings key). Never describe a fix as working until its status is verified. " +
       "A/B tests and user tests you create are drafts: tell the person the owner starts them in RevealWhy; nothing reaches visitors " +
       "or participants before that. Label predict_attention output Predicted and screen_variants output a simulated check (an AI walk-through), never measured. " +
-      "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, check_ownership, list_kinds, add_kind, describe_kind, list_test_goals, add_test_goal, make_tester), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
+      "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, start_ownership_proof, check_ownership, allow_on_own_address, list_kinds, add_kind, describe_kind, write_kind_profile, read_kind_profile, list_test_goals, add_test_goal, draft_goal_steps, confirm_test_goal, make_tester, add_test_account, set_sign_in_service), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
       "Rules: read plan_test's estimate and show it to the person before start_test; never describe a test visitor as a real visitor (they are simulated); a result with only counts stays counts; could not tell is never a pass; not checked is never a pass. " +
-      "You cannot turn on a live-site switch or a test-payment tick, confirm a goal, or give a password: those are the owner's, in the app. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
+      "You cannot turn on a live-site switch or a test-payment tick, or give a password: those are the owner's, in the app. With the confirm permission the owner ticked, you also confirm a goal's steps (confirm_test_goal), mark a profile read (read_kind_profile) and allow test visitors to do everything on the site's own address (allow_on_own_address): each only exactly what you read (its hash, its warning), and the owner sees each as done by you and can undo it. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
       "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), then sign_in_status until they approve. " +
       "With no account, call start_free (a free project, no card), give the person the link, then call start_free_status until they approve; " +
       "after that, get_tracking_snippet gives the code to add to the site. " +
@@ -243,7 +256,44 @@ const projectIdInput = z
 // sign_in / sign_in_status (spec 19.129) are the same flow for an EXISTING account: mode "sign_in", the person picks
 // their product and ticks what the assistant may do. Only one start waits at a time, whichever kind.
 type Mode = "free" | "sign_in";
-let pendingClaim: { claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode } | null = null;
+type Pending = { claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
+let pendingClaim: Pending | null = null;
+
+/**
+ * F3: a start waiting for approval survives a restart of this server (a scripted client may start a new process for
+ * each call). Kept beside the credentials, 0600 in a 0700 directory: the claim code, the code the person sees, the
+ * link and when it expires, for this API address only; never a key. Removed when the claim ends or expires.
+ */
+const PENDING_FILE = env("PENDING_FILE") || join(dirname(CREDENTIALS_FILE), "pending-sign-in.json");
+function savePending(p: Pending): void {
+  pendingClaim = p;
+  try {
+    const dir = dirname(PENDING_FILE);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { chmodSync(dir, 0o700); } catch { /* a shared parent we do not own: the file itself is still 0600 */ }
+    const tmp = `${PENDING_FILE}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ claim_code: p.claimCode, user_code: p.userCode, verify_url: p.verifyUrl, expires_at: p.expiresAt, mode: p.mode, api_url: API_URL }), { mode: 0o600, flag: "w" });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, PENDING_FILE);
+  } catch (e) {
+    logError("saving the waiting sign-in failed (it lasts for this process only)", e);
+  }
+}
+function clearPending(): void {
+  pendingClaim = null;
+  try { if (existsSync(PENDING_FILE)) unlinkSync(PENDING_FILE); } catch (e) { logError("removing the waiting sign-in failed", e); }
+}
+/** The waiting start this process doesn't hold, from the file: only one for this API address, not yet expired. */
+function loadPending(now = Date.now()): void {
+  if (pendingClaim || !existsSync(PENDING_FILE)) return;
+  try {
+    const o = JSON.parse(readFileSync(PENDING_FILE, "utf8"));
+    const ok = o && typeof o.claim_code === "string" && typeof o.user_code === "string" && typeof o.verify_url === "string"
+      && typeof o.expires_at === "number" && (o.mode === "free" || o.mode === "sign_in") && o.api_url === API_URL && o.expires_at > now;
+    if (ok) { pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode }; return; }
+  } catch { /* unreadable: removed below */ }
+  clearPending();
+}
 
 async function publicPost(path: string, body: Record<string, unknown>): Promise<{ status: number; data: any; retryAfter: string | null }> {
   const res = await fetch(`${API_URL}${path}`, {
@@ -272,6 +322,7 @@ const statusTool = (m: Mode) => (m === "sign_in" ? "sign_in_status" : "start_fre
 
 async function startFree(mode: Mode = "free", scopes: string[] = []): Promise<ToolResult> {
   // A start already waiting: the same link again, rather than a second start (5 an hour per network).
+  loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
     return text(`A ${pendingClaim.mode === "sign_in" ? "sign-in" : "start"} is already waiting for approval. The person approves at ${pendingClaim.verifyUrl} (code ${pendingClaim.userCode}); then call ${statusTool(pendingClaim.mode)}.`);
   }
@@ -301,18 +352,19 @@ async function startFree(mode: Mode = "free", scopes: string[] = []): Promise<To
     return text(`RevealWhy could not start a free project right now (HTTP ${r.status}). Try again in a minute. If it keeps failing, the person can sign up in RevealWhy, create a key under Keys (https://my.revealwhy.com/p/<product id>/keys) and set REVEALWHY_API_KEY.`, true);
   }
   const ttl = Number(r.data.expires_in) || 600;
-  pendingClaim = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
+  const made: Pending = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
+  savePending(made);
   if (mode === "sign_in") {
     return text(
-      `Ask the person to open this link, sign in, pick their product and approve: ${pendingClaim.verifyUrl}\n` +
-        `The page shows the code ${pendingClaim.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes` +
+      `Ask the person to open this link, sign in, pick their product and approve: ${made.verifyUrl}\n` +
+        `The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes` +
         `${scopes.length ? `, and the permissions you asked for can be ticked in the first 5` : ""}.\n` +
         `Then call sign_in_status every few seconds until it says signed in.`,
     );
   }
   return text(
-    `Ask the person to open this link, sign up or sign in, and approve: ${pendingClaim.verifyUrl}\n` +
-      `The page shows the code ${pendingClaim.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes.\n` +
+    `Ask the person to open this link, sign up or sign in, and approve: ${made.verifyUrl}\n` +
+      `The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes.\n` +
       `Then call start_free_status every few seconds until it says connected. Free plan: one project, no card.`,
   );
 }
@@ -335,33 +387,20 @@ function saveCredentials(apiKey: string, projectId: string, via: Mode): boolean 
   }
 }
 
-const PLAIN_SCOPES: Record<string, string> = {
-  "read:analytics": "read results",
-  "read:findings": "read problems",
-  "write:findings": "report fixes",
-  "run:tests": "run tests",
-  "write:setup": "set the product up",
-  "write:accounts": "make test accounts",
-  "write:tickets": "send problems to GitHub or Notion",
-  "write:fix_shipped": "mark fixes shipped",
-  "run:synthetic": "run AI shoppers",
-};
-/** "read results, read problems and run tests" */
-export function plainScopes(scopes: readonly string[]): string {
-  const w = scopes.map((s) => PLAIN_SCOPES[s] ?? s);
-  return w.length <= 1 ? w.join("") : `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}`;
-}
+// F18: what a signed-in key may do, in plain words (never a raw scope name)
+export { plainScopes } from "./plain-scopes.js";
 
 async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
   const startTool = mode === "sign_in" ? "sign_in" : "start_free";
+  loadPending();
   if (!pendingClaim || pendingClaim.mode !== mode) {
     if (pendingClaim) return text(`What is waiting is a ${pendingClaim.mode === "sign_in" ? "sign-in" : "free start"}: call ${statusTool(pendingClaim.mode)}.`, true);
     return API_KEY
       ? text(`RevealWhy is connected in this session${DEFAULT_PROJECT_ID ? ` (project ${DEFAULT_PROJECT_ID})` : ""}. Nothing is waiting.`)
-      : text(`Nothing is waiting for approval: call ${startTool} first. (It only lives in this session; after a restart, call ${startTool} again.)`, true);
+      : text(`Nothing is waiting for approval: call ${startTool} first.`, true);
   }
   if (Date.now() > pendingClaim.expiresAt) {
-    pendingClaim = null;
+    clearPending();
     return text(`The approval link expired before it was approved. Call ${startTool} again for a new link.`, true);
   }
   let r: Awaited<ReturnType<typeof publicPost>>;
@@ -383,7 +422,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     KEY_VIA = mode === "sign_in" ? "sign_in" : "start_free";
     keyRejected = false;
     DEFAULT_PROJECT_ID = r.data.project_id;
-    pendingClaim = null;
+    clearPending();
     const kept = saveCredentials(r.data.api_key, r.data.project_id, mode);
     if (mode === "sign_in") {
       const can = Array.isArray(r.data.scopes) ? plainScopes(r.data.scopes) : "read results";
@@ -406,7 +445,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
   if (r.status !== 403 && r.status !== 404 && r.status !== 410) {
     return text(`RevealWhy could not check the approval right now (HTTP ${r.status}). The link stays valid; call ${statusTool(mode)} again in a few seconds.`, true);
   }
-  pendingClaim = null;
+  clearPending();
   // The server's own sentence when it sent one (server/routes/free-start.ts CLAIM_MESSAGES), else ours; then the next step.
   const said = typeof r.data?.message === "string" && r.data.message ? r.data.message : null;
   if (r.status === 403) return text(`${said ?? "The person declined, so nothing was connected."} Call ${startTool} again only if they ask for it.`, true);

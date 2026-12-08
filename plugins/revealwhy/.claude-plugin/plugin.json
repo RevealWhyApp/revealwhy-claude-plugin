@@ -1,7 +1,7 @@
 {
   "name": "revealwhy",
-  "version": "2.11.0",
-  "description": "Set up a website, test it with test visitors, read the results, send problems to GitHub or Notion as tickets, and get a report. Works from Claude Code through MCP.",
+  "version": "2.18.0",
+  "description": "Find what stops people on your website and fix it from Claude Code: test visitors try it on a computer and two phones, each problem comes with fix instructions (sent to GitHub or Notion if you like), and a re-test shows whether the fix held.",
   "author": {
     "name": "RevealWhy",
     "url": "https://revealwhy.com"
@@ -23,14 +23,26 @@
     "api_key": {
       "type": "string",
       "title": "RevealWhy API key",
-      "description": "Scoped key (starts with rw_). RevealWhy → Settings → Developers → Secret API keys. Give it the scopes for what you want Claude to do; the README lists the scope each tool needs. Leave empty to start free from the conversation.",
+      "description": "Scoped key (starts with rw_). For the problems your tests find, make it in RevealWhy under your product → Settings → Coding agents (with the owner's tick it may also set up and run tests). A key from Keys reads recorded visits only. Leave empty to start free from the conversation.",
       "sensitive": true,
       "required": false
     },
     "project_id": {
       "type": "string",
       "title": "RevealWhy project ID",
-      "description": "Default project for every tool (RevealWhy → Settings → Tracking code → Project ID). Tools can still take projectId explicitly.",
+      "description": "Default product for every tool: the id in your product's address, my.revealwhy.com/p/<product id>/…. Tools can still take projectId explicitly.",
+      "required": false
+    },
+    "api_url": {
+      "type": "string",
+      "title": "RevealWhy API address",
+      "description": "Leave empty for RevealWhy (https://beta.revealwhy.com). Set it only for another RevealWhy server.",
+      "required": false
+    },
+    "app_url": {
+      "type": "string",
+      "title": "RevealWhy app address",
+      "description": "Leave empty for the RevealWhy app (https://my.revealwhy.com): links to a problem's page, its pictures and its replay open there.",
       "required": false
     }
   },
@@ -42,7 +54,9 @@
       ],
       "env": {
         "REVEALWHY_API_KEY": "${user_config.api_key}",
-        "REVEALWHY_PROJECT_ID": "${user_config.project_id}"
+        "REVEALWHY_PROJECT_ID": "${user_config.project_id}",
+        "REVEALWHY_API_URL": "${user_config.api_url}",
+        "REVEALWHY_APP_URL": "${user_config.app_url}"
       }
     }
   }

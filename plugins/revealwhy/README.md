@@ -1,36 +1,37 @@
 # RevealWhy for Claude Code
 
-**Ask Claude why your website isn't converting and get answers grounded in what your visitors actually did.**
+**Find what stops people on your website, fix it from Claude Code, and check that the fix held.**
 
-RevealWhy watches real behaviour on your site: what people see, read, ignore and click, and where they give
-up. It turns that into findings, each with its evidence, confidence and expected lift. This plugin puts all
-of it inside Claude Code, so you can run a CRO audit, find the step where a funnel leaks, or read out an
-A/B test without leaving your editor. You can then fix the page in the same session.
+Without it, you guess: visitors leave, and nobody can say exactly what broke or whether last week's fix worked.
+With it, RevealWhy's test visitors try your site in a real browser, on a computer and two phones, the way your
+customers do. You get one short list of what to change, worst first. Each problem comes with fix instructions:
+where, what happens, what should happen, how to check. Claude reads them, fixes the code, and starts a re-test
+of just those steps. The problem closes, or it comes back.
 
 ```
-> /revealwhy:cro-audit
-> Why are mobile visitors abandoning checkout?
-> Which CTAs do people see but never click on the pricing page?
-> Did my hero headline test win?
-> How much of my traffic is ChatGPT and Claude browsing my site?
+> Test my site and tell me what's broken
+> Fix the worst problem RevealWhy found, then re-test it
+> Send the sign-up problems to GitHub as issues
+> Give me the test report
 ```
 
 ## Why it's different
 
-- **Behaviour, not best-practice folklore.** A finding exists only if your traffic shows it. Visitors were
-  measured as *exposed* to that CTA and didn't act; that step measurably loses goal-seekers. No generic
-  "make the button bigger".
-- **Honest about certainty.** Every finding carries its basis (proven by your A/B test › observed in your
-  traffic › research principle) and a calibrated confidence. Expected lifts are labelled as research priors
-  until your own tests calibrate them.
-- **It closes the loop.** Findings turn into A/B tests, and a decisive, SRM-clean win promotes the finding
-  to *proven*. The scoreboard shows what your changes actually earned.
-- **It's built for code.** You find the problem and fix the component in one conversation.
+- **Only what was seen.** A problem is called confirmed only after a second run meets it again. Estimates are
+  labelled as estimates.
+- **One list, one item per cause.** On our own test site, 78 noisy rows became 27 clear problems, one per cause.
+- **Fix instructions, not advice.** Each problem says where, what happens, what should happen and how to check,
+  ready for you, your developer or Claude.
+- **It closes the loop.** A re-test runs only the steps that showed the problem. It closes, or it comes back.
+- **Safe on real sites.** Test visitors never place an order. On a live site they only look; signing in, forms
+  and test payments happen on a test copy. Only sites you've proven are yours get tested.
+- **Real visits too.** With your visitors' consent, the same plugin reads recorded visits and the findings
+  from them (the analytics and findings tools below).
 
 ## What's included
 
 <!-- generated:tools -->
-**99 MCP tools**: 61 read-only, 33 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `confirm_test_goal`, `make_tester`, `name_test_thing`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
+**106 MCP tools**: 61 read-only, 40 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
 
 | Tool | What it does | Access |
 |---|---|---|
@@ -101,18 +102,25 @@ A/B test without leaving your editor. You can then fix the page in the same sess
 | `get_gaze_heatmap` | Eye tracking (beta, paid plans): heatmap for a page | read (`read:gaze`) |
 | `add_product` | Add a product (free start) | connects (no key needed) |
 | `get_ownership_record` | Ownership record for the site | read (`read:findings`) |
+| `start_ownership_proof` | Start the site ownership proof | **writes** (`run:tests`) |
 | `check_ownership` | Check the ownership record | **writes** (`run:tests`) |
 | `list_test_copies` | Test copies of the site | read (`write:setup`) |
 | `add_test_copy` | Add a test copy | **writes** (`write:setup`) |
 | `list_kinds` | Kinds of user | read (`read:findings`) |
 | `add_kind` | Add a kind of user | **writes** (`write:setup`) |
 | `describe_kind` | Describe a kind of user | **writes** (`write:setup`) |
+| `write_kind_profile` | Write a kind's profile | **writes** (`write:setup`) |
 | `set_trait_card` | Set a trait on a kind's card | **writes** (`write:setup`) |
 | `suggest_test_goals` | Suggest goals for a kind of user | **writes** (`write:setup`) |
 | `add_test_goal` | Add a goal | **writes** (`write:setup`) |
 | `list_test_goals` | Goals of the product | read (`write:setup`) |
+| `draft_goal_steps` | Write a goal's steps | **writes** (`write:setup`) |
 | `confirm_test_goal` | Confirm a goal's steps | **writes** (`write:confirm`) |
+| `read_kind_profile` | Read a kind of user's profile | **writes** (`write:confirm`) |
+| `allow_on_own_address` | Allow test visitors to do everything on the site | **writes** (`write:confirm`) |
 | `make_tester` | Make a RevealWhy tester | **writes** (`write:accounts`) |
+| `set_sign_in_service` | Name a test copy's sign-in service | **writes** (`write:accounts`) |
+| `add_test_account` | Add a test account | **writes** (`write:accounts`) |
 | `list_testers` | RevealWhy testers | read (`write:accounts`) |
 | `name_test_thing` | Name things on a test copy | **writes** (`write:setup`) |
 | `list_test_things` | Named things on a test copy | read (`write:setup`) |
@@ -136,7 +144,7 @@ A/B test without leaving your editor. You can then fix the page in the same sess
 <!-- /generated:tools -->
 
 <!-- generated:skills -->
-**9 skills.** Claude uses these automatically, or you can invoke them by name:
+**10 skills.** Claude uses these automatically, or you can invoke them by name:
 
 | Skill | For |
 |---|---|
@@ -146,6 +154,7 @@ A/B test without leaving your editor. You can then fix the page in the same sess
 | `cta-attention-audit` | Find call-to-action buttons visitors actually SEE but don't click, using measured exposure and attention (not guesswork heatmaps), with a cited expected lift and prerequisite checks. |
 | `eye-tracking-study` | Run a webcam eye-tracking study on a page with Eye tracking (beta, paid plans): set it up, get one participant link per person, then read measured gaze back with its quality bands. |
 | `funnel-conformance` | Find the exact funnel step where visitors are lost — abandon vs detour — ranked by recoverable conversions, from real journeys on your site. |
+| `job-check` | Check whether newcomers can do their jobs in your product: draft the customer jobs from the code, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. |
 | `revealwhy-install` | Install RevealWhy analytics into the codebase you are working in: detect the framework and the existing cookie-consent setup, add one consent-gated loader module, wire 3–8 key product events, document it in CLAUDE.md, and verify. |
 | `revealwhy-setup` | Set up or troubleshoot the RevealWhy plugin connection: start free from the conversation (start_free), or create a scoped API key, configure REVEALWHY_API_KEY and REVEALWHY_PROJECT_ID, verify the connection and the tracking snippet. |
 | `test-this-project` | Test this project with RevealWhy: drive the whole test flow from here, in the app's order: set up the product, plan and run a test with simulated visitors, read the results, turn problems into GitHub or Notion tickets, report fixes, re-test, write a report and set a schedule. |
@@ -163,13 +172,17 @@ Inside Claude Code:
 /plugin install revealwhy@revealwhy
 ```
 
-Claude Code asks for two settings during install:
+Claude Code asks for four settings during install (only the key matters; the rest may stay empty):
 
-- **API key**: in RevealWhy, open Keys (`https://my.revealwhy.com/p/<product id>/keys`) and create a key with scopes `read:analytics`
-  and `read:findings` (add `write:findings` to let Claude report fixes, and `read:gaze` and `write:studies` to run
-  eye-tracking studies). In RevealWhy, "Make a read-only key for
-  my AI assistant" picks the two read scopes for you. Claude Code stores it in its secure credential store.
+- **API key**: for the problems your tests find (`list_test_issues`, `get_test_issue` and the rest of the test flow),
+  make a key for a coding agent in RevealWhy under your product → **Settings → Coding agents**; tick what else it may
+  do (set up the product, say a fix is shipped, send to GitHub or Notion). A key from **Keys**
+  (`https://my.revealwhy.com/p/<product id>/keys`, scopes `read:analytics` and `read:findings`) reads recorded real
+  visits only: the test results answer it 403. Claude Code stores the key in its secure credential store.
 - **Project ID** (optional): the default project for every tool.
+- **API address** and **app address** (optional): leave both empty. They point at RevealWhy
+  (`https://beta.revealwhy.com` for the API, `https://my.revealwhy.com` for the app, where a problem's page, pictures
+  and replay open). Set them only for another RevealWhy server.
 
 **No RevealWhy account yet?** Leave both settings empty and ask Claude to *"start RevealWhy free"*. It calls
 `start_free` and gives you a link and a short code. Sign up or sign in, check that the code matches, and approve.
@@ -188,6 +201,44 @@ bundled server:
 ```bash
 claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_ID=... -- node /path/to/revealwhy-claude-plugin/plugins/revealwhy/server/revealwhy-mcp.mjs
 ```
+
+## Test whether newcomers can do their jobs
+
+The `job-check` skill walks your product the way a newcomer would. It drafts your customers' jobs from your code (or from
+your answers, when the code isn't on your computer), confirms them with you, then walks each job blind in a real browser,
+taking a screenshot after every action. For each job you get one verdict: done, done with a struggle, not done, or could
+not tell, with the screenshots and the steps that show why.
+
+**1. Install.** The `revealwhy` plugin includes it; nothing else to install:
+
+```
+/plugin marketplace add RevealWhyApp/revealwhy-claude-plugin
+/plugin install revealwhy@revealwhy
+```
+
+Restart Claude Code once after installing, so the plugin's guard is loaded. The guard keeps your test account file
+unread by anyone but the browser driver, and keeps each blind helper to its one command.
+
+**2. Set up.** Ask Claude *"set up job-check"*. It checks Node.js (18 or later), and asks before installing Playwright and
+Chromium into `~/.job-check/browser`, outside your repository. It asks a few questions about your product: its address,
+whether the helpers may act there (a test copy or your live site) or only look, the sign-in service, and one test account
+per role. It saves the answers in `.job-check/product.json`, in your repository or, for a product whose code isn't here,
+in a folder you name (such as `~/revealwhy-tests/my-product/`). That file holds settings and the **names** of the
+environment variables that hold each test account, never a password: you set the variables yourself, in your own shell.
+
+**3. The first run.** Ask *"use RevealWhy to check whether newcomers can do their jobs in my product"*. Claude drafts the
+jobs, asks you to confirm them, walks each one, and writes `jobs.yaml`, a findings register and a run folder with the
+screenshots. It looks only unless you named a place to act. Where it acts, it never moves money, never writes to a real
+person, never asks your team for a plan, a demo or a quote, never touches passwords or keys, and deletes only what it
+created itself.
+
+**4. Connect.** After a run, Claude offers to send it to RevealWhy. Connecting is a sign-in with a code, with no key to
+copy: Claude shows you a code and a link, you sign in and pick (or add) the product, and approve. Before anything is sent,
+Claude shows you exactly what would go: the jobs and verdicts, the findings, and each screenshot with its size. It sends
+only after you say yes, and asks again for every later run.
+
+**5. Where the results appear.** In RevealWhy, under your product: each run with every job's verdict, its steps and
+screenshots, and the findings; after the next run, what changed per job (fixed, newly broken, still broken, still done).
 
 ## Privacy & safety
 
@@ -209,14 +260,15 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 ## Configuration
 
-The plugin sets the API key and project ID from its install settings. For the standalone server, these
+The plugin sets the API key, project ID and the two addresses from its install settings. For the standalone server, these
 environment variables apply:
 
 | Variable | Required | Default |
 |---|---|---|
 | `REVEALWHY_API_KEY` | yes, unless you start free (`start_free`) | — |
 | `REVEALWHY_PROJECT_ID` | recommended | — (otherwise pass `projectId` per call) |
-| `REVEALWHY_API_URL` | self-hosted only | `https://beta.revealwhy.com` |
+| `REVEALWHY_API_URL` | another RevealWhy server only | `https://beta.revealwhy.com` |
+| `REVEALWHY_APP_URL` | another RevealWhy server only | `https://my.revealwhy.com` (links to a problem's page) |
 | `REVEALWHY_MAX_RESPONSE_CHARS` | no | `60000` |
 
 ## Owner approval

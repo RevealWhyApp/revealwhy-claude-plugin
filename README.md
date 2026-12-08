@@ -208,12 +208,13 @@ For new work, use the tools above.
 <!-- /generated:tools -->
 
 <!-- generated:skills -->
-**9 skills.** Claude uses these automatically, or you can invoke them by name. The first one drives the test flow;
+**10 skills.** Claude uses these automatically, or you can invoke them by name. The first one drives the test flow;
 the others are for the earlier analytics product.
 
 | Skill | For |
 |---|---|
 | `test-this-project` | Test this project with RevealWhy: drive the whole test flow from here, in the app's order: set up the product, plan and run a test with simulated visitors, read the results, turn problems into GitHub or Notion tickets, report fixes, re-test, write a report and set a schedule. |
+| `job-check` | Check whether newcomers can do their jobs in your product: draft the customer jobs from the code, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. |
 | `ab-test-readout` | Read out A/B test and experiment results correctly — winner, loser or inconclusive, lift, sample ratio mismatch (SRM) and whether it's safe to call — plus the cumulative impact scoreboard. |
 | `ai-agent-traffic` | Measure how AI assistants and bots (ChatGPT, Claude, Perplexity, Gemini agents, crawlers) visit and read your website versus humans — volume, trend and which pages they read — for AI visibility / GEO (generative engine optimization). |
 | `cro-audit` | Full website conversion (CRO) audit grounded in real visitor behaviour — KPIs, where visitors drop off, ignored CTAs, unread content, and a ranked fix list with evidence, confidence and expected lift. |
@@ -226,6 +227,14 @@ the others are for the earlier analytics product.
 
 **4 guided prompts** run as slash commands from the MCP server: `site_audit`, `why_not_converting`,
 `experiment_review` and `ai_traffic_report`.
+
+## Check whether newcomers can do their jobs
+
+The `job-check` skill (in the same plugin) drafts your customers' jobs from your code, confirms them with you, then walks
+each job blind in a real browser, a screenshot after every action, and gives one verdict per job: done, done with a
+struggle, not done or could not tell. Ask Claude *"set up job-check"*, then *"check whether newcomers can do their jobs
+in my product"*. After a run, Claude offers to send it to RevealWhy (a sign-in with a code; it shows you what would be
+sent and sends only on your yes). See the plugin's README for the details.
 
 ## Privacy and safety
 
