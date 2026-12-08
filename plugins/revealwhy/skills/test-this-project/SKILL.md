@@ -22,19 +22,38 @@ A goal that reads *could not tell*, *partly checked* or *not checked yet* is not
 (`why_could_not_tell`). When a result is thin, give the counts and stop there.
 
 ## 1. Your website
-1. `get_ownership_record`. Show the person the record to publish (a DNS record or a meta tag). You cannot prove ownership for them.
-2. When they say it is published: `check_ownership`. If it is not found yet, say so and wait; do not retry in a loop.
-3. `list_test_copies`. If the site has no test copy, `add_test_copy` with its address. Whether it really is a test copy,
-   and what may happen on it, is the owner's statement in the app: say that and wait for them.
+1. `get_ownership_record`; if it was never started, `start_ownership_proof`. It returns the record to publish (a meta tag
+   for the home page's `<head>`, or a DNS TXT record). If you work on the site's code, add the meta tag yourself and deploy
+   it; for DNS, give the person the record.
+2. When it is published: `check_ownership`. If it is not found yet, say so and wait; do not retry in a loop.
+3. To let test visitors sign in, fill in forms and pay with test cards on the site's own address (no separate copy
+   needed): `allow_on_own_address`, only with a key the owner gave the confirm permission. Call it first without
+   `understood`, tell the person the warning it returns (use it where test data is fine; real payments stay blocked),
+   then again with `understood: true`. The owner sees it as done by you and can turn it off. Otherwise `list_test_copies`,
+   and `add_test_copy` for a separate test address.
 
 ## 2. Who uses it
 `list_kinds`. For a missing kind: `add_kind` (a plain description, no real person's data), then `describe_kind` to refine
 it and `set_trait_card` for traits you can state from the product. Never set accessibility needs: only the owner does.
 
+**Profiles** (no test starts without them): for each kind with no profile in `list_kinds`, once it is described, call
+`write_kind_profile`. RevealWhy writes the profile from the description (no model; guesses are marked as guesses, and a
+description you wrote is marked as yours, never as the owner's words). It never replaces a profile the owner wrote or
+corrected by hand (`written_by_hand`): leave those to the owner. No test uses a profile before it is marked read: with a
+key the owner gave the confirm permission, call `read_kind_profile` (it shows the statements and a hash, and marks
+nothing), read them, tell the person if anything looks wrong, then call it again with that hash to mark it read; the owner
+sees it as read by you and can undo it. Without that permission, tell the person to read it in the app ("I've read the
+profile"). If the description changes, `write_kind_profile` again writes a new version to read.
+
 ## 3. Their goals
 `suggest_test_goals` with a kind (it returns a job; call it again with `job_id` until it is ready). The suggestions are
 ideas, unticked. Pick the ones that match what the product is for and `add_test_goal` for each. A goal is a draft until
 its steps are confirmed; only confirmed goals are tested. `list_test_goals` shows which are confirmed.
+
+**Writing steps** (needs the permissions to set up and run tests; it uses the model, at most $0.50 and 5 minutes a goal,
+within the product's limits): `draft_goal_steps` with the goal's `task_id` (and `environment_id` to walk on a test copy;
+a kind of user who signs in needs one, with a test account open to agents). Then `draft_goal_steps` with `check: true`
+every 30 seconds until it says done; it returns the steps it wrote. If it failed, it says why in plain words.
 
 **Confirming steps** (only with a key the owner gave the "confirm goals" permission, `write:confirm`; otherwise the owner
 confirms in the app: tell them which goals wait):

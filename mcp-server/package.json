@@ -1,7 +1,7 @@
 {
   "name": "@revealwhy/mcp-server",
-  "version": "2.11.0",
-  "description": "RevealWhy MCP server — ask Claude why visitors don't convert: CRO findings grounded in real behaviour, drop-off, journeys, attention heatmaps, conversions, A/B test verdicts and AI-agent traffic.",
+  "version": "2.18.0",
+  "description": "RevealWhy MCP server: find what stops people on a website and fix it. Test visitors try the site on a computer and two phones; each problem comes with fix instructions and a re-test. Also reads recorded real visits.",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
@@ -11,6 +11,7 @@
     "dist/index.js",
     "dist/catalog.js",
     "dist/flow-tools.js",
+    "dist/plain-scopes.js",
     "README.md"
   ],
   "engines": {
