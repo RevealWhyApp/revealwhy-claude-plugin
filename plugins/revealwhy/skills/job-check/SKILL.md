@@ -67,8 +67,9 @@ The driver is a backstop, not permission: follow the rules even where it would l
 Start every driver from the browser folder it names.
 
 **The product settings file.** `<the product folder>/.job-check/product.json` keeps the answers to the questions below, so a later run asks nothing. Check it first: `node <this folder>/product.mjs check --dir <the product folder>`.
-- If it is there and well formed, take a role's driver settings from `node <this folder>/product.mjs env --dir <the product folder> --role <role>` (`JC_START`, `JC_MODE`, `JC_ACT_ORIGINS`, `JC_SIGNIN_ORIGINS`, `JC_ISOLATED`, `JC_TEST_ADDRESSES`, `JC_LOOK_ALLOW_POST`, `JC_PARENT_TYPES` and the account's `JC_ACCOUNT_ENV` or `JC_ACCOUNT`), and the jobs file it names. Ask only what it does not answer.
-- If it is missing, ask the questions below, then write it with `node <this folder>/product.mjs init --dir <the product folder> --site <url> [--mode act --act-origins …] [--signin-origins …] [--isolated] --role <role>=<USER_VAR>:<PASS_VAR> (or <role>=account:<label>) [--test-addresses …] [--jobs jobs.yaml]`. It holds settings and the NAMES of the account variables, never a password or a key; it refuses a value.
+- If it is there and well formed, take a role's driver settings from `node <this folder>/product.mjs env --dir <the product folder> --role <role> --only` (`JC_START`, `JC_MODE`, `JC_ACT_ORIGINS`, `JC_SIGNIN_ORIGINS`, `JC_ISOLATED`, `JC_ACT_CREATE`, `JC_TEST_ADDRESSES`, `JC_LOOK_ALLOW_POST`, `JC_PARENT_TYPES` and the account's `JC_ACCOUNT_ENV` or `JC_ACCOUNT`), and the jobs file it names. Ask only what it does not answer.
+- Its "start" value begins the driver's command line (see "Start the driver"): `env -i` with these settings and only this product's named account variables, passed by name. The driver then sees nothing else in your shell: no other product's account, no key.
+- If it is missing, ask the questions below, then write it with `node <this folder>/product.mjs init --dir <the product folder> --site <url> [--mode act --act-origins …] [--signin-origins …] [--isolated] [--act-create memos,trips] --role <role>=<USER_VAR>:<PASS_VAR> (or <role>=account:<label>) [--test-addresses …] [--jobs jobs.yaml]`. It holds settings and the NAMES of the account variables, never a password or a key; it refuses a value.
 - A product with no repository here (a site you only test) gets a folder the user names, such as `~/revealwhy-tests/<product>/`; its jobs, findings and runs live there too.
 
 **First, check that this plugin's guard is live.** It loads only when Claude Code starts, so a plugin installed during this session has no guard yet. Use the `Read` tool on `<your home folder>/.job-check/guard-check.account` (an absolute path; the file does not exist, and you write nothing).
@@ -110,6 +111,7 @@ JC_SIGNIN_ORIGINS=<sign-in service> JC_ACCOUNT_ENV=<USER_VAR:PASSWORD_VAR> (or J
 JC_PORT=<7391, one per driver> JC_OUT=<out>/runs/<date>/<J3-menus> \
 JC_RUN_DIR=<out>/runs/<date>/run-<run id> node <this folder>/driver.mjs
 ```
+With a product file, its "start" value replaces the settings it gives: `cd <playwright folder> && <the start value> [JC_NO_SEND=1] [JC_DEVICE=…] JC_MAX_STEPS=40 JC_PORT=… JC_OUT=… JC_RUN_DIR=… node <this folder>/driver.mjs`.
 - `JC_RUN_DIR`: one folder per run, the same for every driver of that run. Make the run id once when the run starts (`date +%H%M%S`-`openssl rand -hex 3`, for example) and never reuse it. The run's sign-up code and its account cap live there; sign-up (`JC_SIGNUP=1`) is refused without it.
 - Read its output until `{"ready":true,"token":"…","port":…}`. If the port is busy, it takes the next free one, so use the `port` it prints.
 - The ready line also lists the sign-in services it went through (`signIn`), and its first screen. A first screen with `stoppedByGuard` (for example an unknown sign-in host) must be dealt with before any helper starts.
@@ -133,6 +135,7 @@ JC_RUN_DIR=<out>/runs/<date>/run-<run id> node <this folder>/driver.mjs
 - A create the product makes at a step that is not a collection (`POST /api/hotels/new-from-url`, `POST /api/crosstab-reports/bulk`) is named whole: `JC_ACT_CREATE=hotels/new-from-url`. Show each such path by name in the plan ("the visitors may create: hotels (new-from-url)"). It matches only that exact address (case aside), never one with more steps, an encoded slash or an empty step, and never one whose last step deletes, pays, sends, shares, publishes, exports or reaches people.
 - A product whose collections sit under a fixed prefix besides `api` and `v1`: `JC_BASE_PATH=/rest/app`.
 - Without `JC_ACT_CREATE`, act mode creates nothing (every write is judged as look only).
+- With a product file, it lives there as `act_create` (`--act-create` at init; edit the list there when the jobs change). `product.mjs env` gives it as `JC_ACT_CREATE`: never set it a second way.
 
 **The helpers' limits.** This plugin's guard (a PreToolUse hook, `scripts/visitor-guard.mjs`) holds them in code:
 - A `job-check-visitor` helper may run only `curl -s -H 'x-jc: <token>' 127.0.0.1:<port>/do -d '<json>'`, and may read only `.png` files of a run: under `.job-check/runs/`, or in any folder the driver marked as its run (`JC_OUT`), so `JC_OUT` may point anywhere.
@@ -297,6 +300,7 @@ WHAT I CREATED: (names, so they can be cleaned up)
 - In act mode, a new item may be created inside a container the walk created. Creating one inside an existing container (a project in an existing workspace) needs the owner's opt-in for that container type: `JC_PARENT_TYPES=workspaces`. It is never allowed under people, roles, permissions or actions, and the container itself is never changed. The run's own items are kept, per test copy, in `<run folder>/own-ids.json`, so a later job can work inside what an earlier job created.
 - Background requests (analytics, beacons, a third party's logs, UI-state saves) that the driver refused go to `background.jsonl`. They are never stops of the walk and never findings.
 - A step whose answer had `notDone` (logged as `not done (timed out)`) is the product's slowness or our timeout, never our guard: it is not could_not_tell on its own.
+- A stop that says "job-check cut this request" (our fetch timed out or failed, so the page never got the product's answer) is ours: the job is could_not_tell, never not done. A write's answer may take 300 s (`JC_FETCH_TIMEOUT_MS`); a streamed answer reaches the page whole when it ends.
 - In act mode, writes are default-deny (see the README). A refusal that says "judged as look only" or names a record "this walk did not create" is our guard: the route is could_not_tell (our guard), never not done.
 - When a save is refused as a payment because its body has a `price` key, write in the report the exact refused request: its address and the key path (for example `pages[].questions[].attributes[].price`), never the values.
 - Read each driver's `stops.jsonl` too. A failure right after one of our stops is could_not_tell (our check), never a product finding.
