@@ -1,6 +1,6 @@
 {
   "name": "@revealwhy/mcp-server",
-  "version": "2.18.1",
+  "version": "2.18.2",
   "description": "RevealWhy MCP server: find what stops people on a website and fix it. Test visitors try the site on a computer and two phones; each problem comes with fix instructions and a re-test. Also reads recorded real visits.",
   "type": "module",
   "main": "dist/index.js",

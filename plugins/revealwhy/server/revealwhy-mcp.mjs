@@ -23380,7 +23380,7 @@ function plainScopes(scopes) {
 }
 
 // src/index.ts
-var VERSION = "2.18.1";
+var VERSION = "2.18.2";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");

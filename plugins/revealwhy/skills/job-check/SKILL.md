@@ -224,6 +224,12 @@ Use separate helpers: a helper that found the way by the menu never tries the as
 - Run at most 3 helpers at a time. Run act-mode helpers on the same test account one after another.
 - Never give a helper the repository, `jobs.yaml`, the steps or your notes. Give it only what the template below gives.
 
+**Before the first walk, set the user's expectations** (in plain words, once), so a long run feels normal:
+- **How long.** Count the chosen jobs (N) in `jobs.yaml`, and how many can run side by side (P): jobs that use different test accounts run at the same time, at most 3; jobs on the same account run one after another. Say: "Each job takes about 5–15 minutes; jobs that use different test accounts run side by side. N jobs: about X–Y minutes. You can leave this running." X is 5 and Y is 15 minutes times N divided by P, rounded up (for example 11 jobs on 2 accounts: about 30–90 minutes).
+- **What's normal.** "Slow pages and AI assistants can take minutes, and that's fine: we wait up to 5. A step our safety rules stop is logged, and the walk goes on. 'Couldn't tell' means our tool couldn't judge that job, not that the product failed."
+
+**While it runs, one short line each time a job finishes**, and nothing per step: "3 of 11 done: Add a hotel, done with a struggle (9 min)".
+
 **Helper prompt (fill in the <…>; send nothing else):**
 
 ```
@@ -408,6 +414,8 @@ Write the issue number into `findings.md`.
 
 ## 5. The result file, and one optional last step
 
+**Close the run with a short summary for the user:** the total time, how many jobs read done, done with a struggle, not done and couldn't tell, and where to see the results (the run folder, and RevealWhy once the run is sent).
+
 **Always write the result files** (local; nothing is sent). Write `<out>/runs/<date>/summary.json` from the checked reports (only what the verifier kept) and `<out>/runs/<date>/jobs.json` (`jobs.yaml` as JSON), then:
 ```
 node <this folder>/connect.mjs result --run <out>/runs/<date> --summary <out>/runs/<date>/summary.json --jobs <out>/runs/<date>/jobs.json
@@ -420,6 +428,8 @@ The top of `connect.mjs` gives the summary's shape. It writes `job-check-result.
 Never put this offer in an issue, `findings.md` or `jobs.yaml`.
 
 ## 6. Connect to RevealWhy (after a run, on the user's yes; or when the user asks: "/job-check connect")
+
+Before the first step, tell the user: "Next, I'll give you a link and a code. Have RevealWhy open; the upload box shows only for the first 5 minutes."
 
 Each step is one command. Show the user what each one answers. Never print, read or copy a key or the sign-in's claim code: the scripts hold them, and the guard keeps every tool out of `~/.job-check/keys/`.
 1. **Sign in:** `connect.mjs start --run-site <the site this run walked>` prints a code and an address. The user opens it in their own browser, signs in (or signs up), picks the product they own or adds this site as a new one, and ticks the boxes; the upload box is offered only in the first 5 minutes. Then `connect.mjs finish --run-site <the same site>` waits for their approval. The key it gets is bound to that one product and lasts 90 days; every owner of the product is told about it.
