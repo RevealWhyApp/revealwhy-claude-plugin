@@ -386,6 +386,8 @@ if (!IMPORTED) fs.mkdirSync(OUT, { recursive: true });
 if (!IMPORTED) fs.writeFileSync(path.join(OUT, '.job-check-run'), 'job-check run folder (written by driver.mjs)\n');
 const writesLog = path.join(OUT, 'writes.jsonl');
 const stopsLog = path.join(OUT, 'stops.jsonl');
+// G5: how long a write's answer may take before we cut it (a streamed answer included)
+const WRITE_FETCH_MS = Math.max(1000, Number(env.JC_FETCH_TIMEOUT_MS) || 300000);
 const backgroundLog = path.join(OUT, 'background.jsonl');
 // the walk's settings, so replay.mjs can freeze a done walk into a spec that runs through this driver again (no secrets: the
 // account file's path is left out; a replay takes JC_SECRET_FILE from its own environment)
@@ -471,7 +473,7 @@ let scrollsSinceChange = 0;
 let lastChange = null; // { screen, depth, step, commitInView } of the last box typed or chosen on this screen
 let pressDepth = null; // the press just made: { screensDown, scrollsSinceChange, docked? }, for the action log
 // friction's raw step facts (Engine's friction spec §5; derived facts come from its stepFactsOf, vendored when built)
-let screenNow = { path: '', fp: '', words: 0, controls: 0 }; // the screen of the last answer: the "before" of the next step
+let screenNow = { path: '', fp: '', words: 0, controls: 0, seen: [] }; // the screen of the last answer: the "before" of the next step (seen: its controls, for G7)
 let pressTarget = null; // { targetBox: {x, y, w, h, scrollY}, targetKind, greyed } of the press just made
 let typedNow = null;
 let pressFailed = null; // a press or typing that timed out: said apart from our guard's stops // the length typed by this step (never the text)
@@ -1318,14 +1320,21 @@ function runOwnedIds() {
  * write names records by its address's id-like steps and its id keys, all of which must be this run's. */
 /** J1: a POST whose last step is preview-token, preview_token, preview-link, preview_url or preview, naming a record by
  * its id in the address, every id one this run made. */
-const PREVIEW_STEP = /^(preview[-_]?token|preview[-_]?link|preview[-_]?url|preview)$/i;
+/** G6 (the coordinator's ruling of 9 Dec): a preview or share token of a record in the run's own scope is not a credential.
+ * The record is one this run made, or any record of our own or an isolated test account (every record there is the
+ * account's own). Never under keys, tokens, integrations, OAuth, sign-in, sessions, users or accounts: those stay
+ * refused as secrets. The token is masked in every log. */
+const PREVIEW_STEP = /^(preview[-_]?token|preview[-_]?link|preview[-_]?url|preview|share[-_]?token|share[-_]?link|share[-_]?url)$/i;
+const NOT_A_PREVIEW_PARENT = /^(api[-_]?keys?|apikeys?|keys?|tokens?|credentials?|secrets?|integrations?|webhooks?|hooks?|oauth\w*|service[-_]?accounts?|auth\w*|sessions?|logins?|sign[-_]?ins?|users?|members?|accounts?)$/i;
 function previewOfOwn(u, method, fields) {
   if (String(method).toUpperCase() !== 'POST') return false;
   const segs = u.pathname.split('/').filter(Boolean).map(cleanSeg);
   if (!PREVIEW_STEP.test(segs[segs.length - 1] ?? '')) return false;
+  if (segs.slice(0, -1).some((x) => NOT_A_PREVIEW_PARENT.test(x))) return false;
   const idLike = (x) => ID_SEGMENT.test(x) || /^\d+$/.test(x) || /^[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*$/.test(x);
   if (!segs.slice(0, -1).some(idLike)) return false;
-  return onlyOwnRecords(u, method, fields);
+  const sc = scopeKind();
+  return sc === 'own' || sc === 'isolated' || onlyOwnRecords(u, method, fields);
 }
 function onlyOwnRecords(u, method, fields) {
   const ids = runOwnedIds();
@@ -3695,11 +3704,23 @@ const ROUTE_HANDLER = async (route) => {
   // sign-in a GET to a sign-in or switch-like address is fetched here too, so its session change is seen before the page
   // acts on it (any other GET goes on as it is: a stream or a long poll is never held, and the write-time check covers it)
   if (top || write || (reqHdrs && (kind === 'fetch' || kind === 'xhr') && SWITCH_PATH.test(pathWords(url)))) {
+    // G5 (b): a write's answer may take WRITE_FETCH_MS (300 s by default: an assistant streaming its answer back from a
+    // POST). It is still fetched here, never passed through: the browser would follow a pass-through's redirect itself,
+    // unjudged (a 307 re-sends the body), so a stream reaches the page whole when it ends
     let resp;
+    const fetchMs = write ? WRITE_FETCH_MS : 60000;
     try {
-      resp = await route.fetch({ maxRedirects: 0, timeout: 60000 });
-    } catch {
-      place.release();
+      resp = await route.fetch({ maxRedirects: 0, timeout: fetchMs });
+    } catch (e) {
+      // G5 (a): our own cut is never silent. The request may have reached the product: a create's place is kept and
+      // recorded as unknown, so the cleanup tries it
+      const m = String(e?.message ?? e);
+      const how = /timeout|timed out/i.test(m) ? `our fetch timed out after ${Math.round(fetchMs / 1000)} s` : `our fetch failed (${/ECONNREFUSED|refused/i.test(m) ? 'the connection was refused' : /ECONNRESET|reset|closed|socket hang up/i.test(m) ? 'the connection was closed' : 'a network error'})`;
+      refuse(method, url, `job-check cut this request: ${how}. This is our limit, not the product's: report the job as could_not_tell`, true);
+      if (place.n) {
+        place.keep();
+        if (scopedPost) recordScoped(url, realMethod, 0, {}, '', 'unknown', 'scope', String(body ?? ''), page.url());
+      } else place.release();
       giveBackUses();
       return route.abort('blockedbyclient');
     }
@@ -4192,7 +4213,7 @@ async function view(what) {
   } catch {
     path0 = '';
   }
-  screenNow = { path: path0, fp: crypto.createHash('sha1').update([path0, ...lines].join('\n')).digest('hex').slice(0, 12), words: lines.join(' ').split(/\s+/).filter(Boolean).length, controls: controls.length, messages: msgs.length };
+  screenNow = { path: path0, fp: crypto.createHash('sha1').update([path0, ...lines].join('\n')).digest('hex').slice(0, 12), words: lines.join(' ').split(/\s+/).filter(Boolean).length, controls: controls.length, messages: msgs.length, seen: controls.map((c) => String(c).toLowerCase()) };
   const out = { ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(pressFailed ? { notDone: pressFailed } : {}) };
   pressFailed = null;
   stopped = null;
@@ -4240,6 +4261,7 @@ async function control(name, pick = {}) {
   const roles = ['button', 'link', 'tab', 'menuitem', 'option', 'checkbox', 'radio'];
   const tries = [...roles.map((r) => page.getByRole(r, { name, exact: true })), page.getByText(name, { exact: true }), ...roles.map((r) => page.getByRole(r, { name })), page.getByText(name)];
   let seen = null;
+  let off = null; // G7: the first match that is off the screen, scrolled to before the one re-check
   const reachable = [];
   for (const t of tries) {
     const all = t.filter({ visible: true });
@@ -4253,6 +4275,7 @@ async function control(name, pick = {}) {
         const key = b ? `${Math.round(b.x)},${Math.round(b.y)},${Math.round(b.width)},${Math.round(b.height)}` : `${reachable.length}`;
         if (!reachable.some((x) => x.key === key)) reachable.push({ l, key });
       }
+      if (r === 'offscreen' && !off) off = l;
       seen = seen ?? r;
     }
   }
@@ -4276,8 +4299,15 @@ async function control(name, pick = {}) {
     return { l: list[i - 1], of: list.length };
   }
   // the page may still be moving after a change (a closing overlay, a late layout): measure again once, after it settles
+  // G7: a control that was on the visitor's last screen and that the page then moved off it (a jumping layout) is
+  // scrolled back into view, and checked again once the layout settles (~300 ms). A control the visitor never saw on the
+  // screen is not: it still asks to scroll first (finding it is part of the job, and the scroll-depth findings count it)
+  const wasOnScreen = (screenNow.seen ?? []).some((c) => c === String(name).toLowerCase() || c.endsWith(`: ${String(name).toLowerCase()}`));
   if ((seen === 'offscreen' || seen === 'covered') && !pick.again) {
-    await page.waitForTimeout(Number(env.JC_REMEASURE_MS ?? 1000));
+    if (off && wasOnScreen) {
+      await off.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(Number(env.JC_REMEASURE_MS ?? 300));
+    } else await page.waitForTimeout(Number(env.JC_REMEASURE_MS ?? 1000));
     await settle();
     return control(name, { ...pick, again: true });
   }

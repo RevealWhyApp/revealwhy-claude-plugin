@@ -33,20 +33,27 @@ const major = Number(process.versions.node.split('.')[0]);
 step('node', major >= 18, major >= 18 ? `Node ${process.versions.node}` : `Node ${process.versions.node} is too old: install Node 18 or newer`);
 
 // 2. the browser, outside the repository
-const hasPlaywright = () => {
+// G4: where Playwright is found from that folder (its own node_modules, a parent's, or a global one), or null
+const playwrightAt = () => {
   try {
-    createRequire(path.join(browser, 'noop.js'))('playwright');
-    return true;
+    return path.dirname(createRequire(path.join(browser, 'noop.js')).resolve('playwright/package.json'));
   } catch {
-    return false;
+    return null;
   }
 };
+const hasPlaywright = () => !!playwrightAt();
+const inside = (dir, root) => dir === root || dir.startsWith(root + path.sep);
 const inRepo = (() => {
   for (let d = browser; d !== path.dirname(d); d = path.dirname(d)) if (fs.existsSync(path.join(d, '.git'))) return d;
   return null;
 })();
 if (inRepo) step('browser', false, `${browser} is inside a repository (${inRepo}): choose a folder outside it with --browser`);
-else if (hasPlaywright()) step('browser', true, `Playwright is ready in ${browser}`, { folder: browser });
+else if (hasPlaywright()) {
+  // say truthfully which Playwright was found: in the folder, or somewhere else (start the driver where it resolves)
+  const at = playwrightAt();
+  const own = fs.existsSync(browser) && inside(at, browser);
+  step('browser', true, own ? `Playwright is ready in ${browser}` : `Playwright was found at ${at}, not in ${browser}: start the driver from a folder where it resolves (${fs.existsSync(browser) ? browser : path.dirname(at)})`, { folder: own ? browser : path.dirname(at), found: at });
+}
 else if (!yes) {
   report.ok = false;
   report.steps.push({ name: 'browser', ok: false, ask: true, say: `Playwright and Chromium are not installed. Ask the user, then run this again with --yes: it installs them into ${browser} (about 150 MB, outside any repository).`, folder: browser });
