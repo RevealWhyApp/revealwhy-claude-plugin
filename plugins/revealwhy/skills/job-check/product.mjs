@@ -5,10 +5,13 @@
  * account variables, never a password, a key or any other secret value.
  *
  *   node product.mjs check [--dir <folder>]                 is the file there and well formed (names only)?
- *   node product.mjs env   [--dir <folder>] [--role <role>] the driver's JC_* settings for a run (JSON), and which
- *                                                         account variables are set in this shell (names only)
+ *   node product.mjs env   [--dir <folder>] [--role <role>] [--only]
+ *                                                         the driver's JC_* settings for a run (JSON), and which
+ *                                                         account variables are set in this shell (names only); with
+ *                                                         --only, also `start`: `env -i …` so the driver gets this
+ *                                                         product's settings and named account variables, nothing else
  *   node product.mjs init  [--dir <folder>] --site <url> [--mode look|act] [--act-origins a,b] [--signin-origins a,b]
- *                          [--isolated] [--role <role>=<USER_VAR>:<PASS_VAR> | --role <role>=account:<label>]…
+ *                          [--isolated] [--act-create a,b] [--role <role>=<USER_VAR>:<PASS_VAR> | --role <role>=account:<label>]…
  *                          [--test-addresses a,b] [--look-allow-post a,b] [--parent-types a,b] [--jobs <file>]
  *                                                         writes the file from your answers (refuses secret values)
  *
@@ -16,12 +19,13 @@
  *   { "version": 1, "site": "https://staging.example.com", "mode": "look",
  *     "act_origins": [], "signin_origins": [], "isolated": false,
  *     "roles": { "editor": { "account_env": ["EDITOR_USER", "EDITOR_PASS"] }, "admin": { "account": "admin" } },
+ *     "act_create": ["memos", "trips"],
  *     "test_addresses": [], "look_allow_post": [], "parent_types": [], "jobs": "jobs.yaml" }
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
-const KEYS = ['version', 'site', 'mode', 'act_origins', 'signin_origins', 'isolated', 'roles', 'test_addresses', 'look_allow_post', 'parent_types', 'jobs'];
+const KEYS = ['version', 'site', 'mode', 'act_origins', 'signin_origins', 'isolated', 'roles', 'act_create', 'test_addresses', 'look_allow_post', 'parent_types', 'jobs'];
 const VAR = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const LABEL = /^[A-Za-z0-9_-]{1,40}$/;
 const ROLE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -60,7 +64,7 @@ export function problemsOf(p) {
   }
   if (p.mode === 'act' && !(Array.isArray(p.act_origins) && p.act_origins.length)) out.push('act mode needs act_origins: the addresses you name for acting');
   if (p.isolated !== undefined && typeof p.isolated !== 'boolean') out.push('isolated is true or false');
-  for (const k of ['test_addresses', 'look_allow_post', 'parent_types']) if (p[k] !== undefined && !(Array.isArray(p[k]) && p[k].every((x) => typeof x === 'string' && x.length <= 200 && !/\s/.test(x)))) out.push(`${k} is a list of words`);
+  for (const k of ['act_create', 'test_addresses', 'look_allow_post', 'parent_types']) if (p[k] !== undefined && !(Array.isArray(p[k]) && p[k].every((x) => typeof x === 'string' && x.length <= 200 && !/\s/.test(x)))) out.push(`${k} is a list of words`);
   if (p.test_addresses?.some?.((a) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a))) out.push('test_addresses are e-mail addresses');
   if (p.jobs !== undefined && (typeof p.jobs !== 'string' || p.jobs.includes('\0'))) out.push('jobs is a file path');
   if (p.roles !== undefined) {
@@ -99,6 +103,7 @@ export function envOf(p, role, dir, environ = process.env) {
   if (list(p.act_origins)) env.JC_ACT_ORIGINS = p.act_origins.map(originOf).join(',');
   if (list(p.signin_origins)) env.JC_SIGNIN_ORIGINS = p.signin_origins.map(originOf).join(',');
   if (p.isolated) env.JC_ISOLATED = '1';
+  if (list(p.act_create)) env.JC_ACT_CREATE = list(p.act_create);
   if (list(p.test_addresses)) env.JC_TEST_ADDRESSES = list(p.test_addresses);
   if (list(p.look_allow_post)) env.JC_LOOK_ALLOW_POST = list(p.look_allow_post);
   if (list(p.parent_types)) env.JC_PARENT_TYPES = list(p.parent_types);
@@ -112,6 +117,16 @@ export function envOf(p, role, dir, environ = process.env) {
     for (const v of a.account_env) accounts[v] = environ[v] ? 'set' : 'missing';
   } else if (a?.account) env.JC_ACCOUNT = a.account;
   return { role: name, env, accounts, jobs: p.jobs ? path.resolve(path.resolve(dir ?? process.cwd()), p.jobs) : null };
+}
+
+// G1: what a driver started with `env -i` keeps besides the run's settings (by name, only those set in this shell)
+const KEEP = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'TZ', 'NODE_PATH', 'PLAYWRIGHT_BROWSERS_PATH', 'JC_CHROMIUM', 'JC_ACCOUNT_DIR'];
+const sq = (v) => `'${String(v).split("'").join("'\\''")}'`;
+/** The start of the driver's command line: a clean environment with this product's settings and only its own account
+ * variables, passed by NAME ("$EDITOR_USER"): no value is read or written here, and nothing else in the shell goes along. */
+export function startOf(e, environ = process.env) {
+  const names = [...KEEP.filter((k) => environ[k] !== undefined), ...Object.keys(e.accounts)];
+  return ['env -i', ...names.map((k) => `${k}="$${k}"`), ...Object.entries(e.env).map(([k, v]) => `${k}=${sq(v)}`)].join(' ');
 }
 
 // ───────────────────────────── command line ─────────────────────────────
@@ -148,7 +163,7 @@ if (isMain) {
     if (r.problems.length) out({ ok: false, file: r.file, problems: r.problems }, 1);
     const e = envOf(r.product, one('--role'), dir);
     if (e.error) out({ ok: false, error: e.error }, 1);
-    out({ ok: true, file: r.file, ...e });
+    out({ ok: true, file: r.file, ...e, ...(args.includes('--only') ? { start: startOf(e) } : {}) });
   } else if (cmd === 'init') {
     const csv = (k) => (one(k) ? one(k).split(',').map((s) => s.trim()).filter(Boolean) : undefined);
     const roles = {};
@@ -157,7 +172,7 @@ if (isMain) {
       if (!m) out({ ok: false, error: `--role ${spec.slice(0, 60)}: write <role>=<USER_VAR>:<PASS_VAR> or <role>=account:<label>` }, 1);
       roles[m[1]] = m[2] !== undefined ? { account: m[2] } : { account_env: [m[3], m[4]] };
     }
-    const p = { version: 1, site: one('--site'), mode: one('--mode') ?? 'look', act_origins: csv('--act-origins') ?? [], signin_origins: csv('--signin-origins') ?? [], isolated: args.includes('--isolated'), roles, test_addresses: csv('--test-addresses') ?? [], look_allow_post: csv('--look-allow-post') ?? [], parent_types: csv('--parent-types') ?? [], ...(one('--jobs') ? { jobs: one('--jobs') } : {}) };
+    const p = { version: 1, site: one('--site'), mode: one('--mode') ?? 'look', act_origins: csv('--act-origins') ?? [], signin_origins: csv('--signin-origins') ?? [], isolated: args.includes('--isolated'), roles, act_create: csv('--act-create') ?? [], test_addresses: csv('--test-addresses') ?? [], look_allow_post: csv('--look-allow-post') ?? [], parent_types: csv('--parent-types') ?? [], ...(one('--jobs') ? { jobs: one('--jobs') } : {}) };
     // a value that reads like a secret never goes in (a variable NAME like EDITOR_PASS is fine: it is a name)
     for (const [r, a] of Object.entries(roles)) for (const v of [...(a.account_env ?? []), a.account ?? '']) if (v && !(VAR.test(v) || LABEL.test(v))) out({ ok: false, error: `role ${r}: give variable names or a label, never a value` }, 1);
     const problems = problemsOf(p);
