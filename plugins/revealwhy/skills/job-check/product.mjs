@@ -120,7 +120,8 @@ export function envOf(p, role, dir, environ = process.env) {
 }
 
 // G1: what a driver started with `env -i` keeps besides the run's settings (by name, only those set in this shell)
-const KEEP = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'TZ', 'NODE_PATH', 'PLAYWRIGHT_BROWSERS_PATH', 'JC_CHROMIUM', 'JC_ACCOUNT_DIR'];
+// G10: the proxy and its CA too, or the driver reaches no site on a proxied machine
+const KEEP = ['PATH', 'HOME', 'TMPDIR', 'LANG', 'TZ', 'NODE_PATH', 'PLAYWRIGHT_BROWSERS_PATH', 'JC_CHROMIUM', 'JC_ACCOUNT_DIR', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE'];
 const sq = (v) => `'${String(v).split("'").join("'\\''")}'`;
 /** The start of the driver's command line: a clean environment with this product's settings and only its own account
  * variables, passed by NAME ("$EDITOR_USER"): no value is read or written here, and nothing else in the shell goes along. */

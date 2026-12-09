@@ -1494,7 +1494,7 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
   // M1: an outside send is judged by the request's host and by destination keys only (webhook, callback, url, endpoint,
   // target, redirect, hook and their _url/Url forms, a redirect-after key); a URL in any other field (a message, content,
   // text, answer, a link the product stores) is data, not a destination. M2: a destination key with a foreign URL is refused.
-  const DEST_KEY = /^((webhooks?|callbacks?|endpoints?|targets?|redirects?|hooks?)(_?(url|uri)s?)?|urls?|uris?|redirect_?(to|url|uri)|next|return|return_?to|returnTo|continue|goto|go_?to|success_?url|cancel_?url|back|back_?url|backUrl)$/i;
+  const DEST_KEY = /^((webhooks?|callbacks?|endpoints?|targets?|redirects?|hooks?|notify|notifications?|pings?)(_?(url|uri)s?)?|urls?|uris?|redirect_?(to|url|uri)|next|return|return_?to|returnTo|continue|goto|go_?to|success_?url|cancel_?url|back|back_?url|backUrl)$/i;
   // M1b: a url-type key (url, uri, link, href, src) under a content container, at any depth, on a request to an act
   // origin, is data; at the top level, or under a destination parent, it is a destination
   const CONTENT_PART = /^(sources?|citations?|references?|links|results?|items?|messages?|contents?|blocks?|attachments?|cards?|suggestions?|text|body|answers?|html|markdown|md|reply|replies|response|output|summary|parts?|turns?)$/i;
@@ -1519,7 +1519,10 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
     const destParent = anc.some((p) => DEST_PARENT.test(p));
     const urlType = URL_TYPE.test(key(k));
     if (!(DEST_KEY.test(key(k)) || urlType)) return false;
-    if (urlType && !destParent && ACT.has(u.origin) && anc.some((p) => CONTENT_PART.test(p))) return false;
+    // G13 (ruling of 9 Dec): on a write to an act origin, a URL in a url-type key (url, uri, link, href, src, at any depth)
+    // is data the product stores (a cited source, a finding's link), not an address it will call; only a destination key
+    // (webhook, callback, redirect_uri, notify_url, endpoint and the like) or a key under one is a destination
+    if ((urlType || /^(urls?|uris?)$/i.test(key(k))) && !destParent && ACT.has(u.origin) && !importPath) return false;
     const s1 = String(v).trim();
     if (urlType && importPath && ![...parts].some((p) => /(webhook|callback|hook|notify|redirect|return|endpoint)/i.test(p)) && plainUrl(s1)) {
       try {
@@ -2503,6 +2506,9 @@ function judgeInner({ url, method, body, top, target = '', event = false, forceL
       return false;
     }
     if (h.origin === u.origin || ACT.has(h.origin)) return false;
+    // G13: a URL in any other key is data the product stores, not an address it will call
+    const DEST_WORD = /^(webhooks?|callbacks?|hooks?|notify|notifications?|pings?|endpoints?|targets?|redirects?|redirect|return|next|continue|goto|back|success|cancel|integrations?|channels?)$/i;
+    if (!normKey(k).split('.').some((part) => stepWords(part).some((w) => DEST_WORD.test(w)))) return false;
     const ws = stepWords(lk(k)).map((w) => w.toLowerCase());
     if (/^(website|homepage|image|avatar|logo|photo|picture|icon)$/.test(ws[ws.length - 1] ?? '')) return false;
     // a create the owner named whole reads the address it is given (JC_ACT_CREATE=hotels/new-from-url)
@@ -3532,7 +3538,12 @@ const NOOP_PAGE = { on() {}, url: () => 'about:blank', isClosed: () => true };
 const NOOP_CONTEXT = { route: async () => undefined, routeWebSocket: async () => undefined, addInitScript: async () => undefined, newPage: async () => NOOP_PAGE, on() {}, pages: () => [] };
 const browser = IMPORTED ? null : await chromium.launch({ headless: true, ...(env.JC_CHROMIUM ? { executablePath: env.JC_CHROMIUM } : {}), args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
 const CONTEXT_OPTIONS = { serviceWorkers: 'block', ...(env.JC_DEVICE === 'phone' ? devices['iPhone 13'] : env.JC_DEVICE === 'tablet' ? devices['iPad (gen 7)'] : { viewport: { width: 1440, height: 900 } }) };
+// G12: the product's origins may write and read the clipboard (a "Copy link" works); other origins may not
+const grantClipboard = async (c) => {
+  for (const o of ORIGINS) await c.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: o }).catch(() => {});
+};
 let context = IMPORTED ? NOOP_CONTEXT : await browser.newContext(CONTEXT_OPTIONS);
+if (!IMPORTED) await grantClipboard(context);
 let page = null;
 let pending = null;
 const answers = []; // what the product's server said to the walk's own writes since the last answer // an address a pop-up asked for, opened in the walk's own page after the check
@@ -3876,6 +3887,20 @@ const SOCKET_HANDLER = (ws) => {
 };
 await context.routeWebSocket(/.*/, SOCKET_HANDLER);
 const INIT_SCRIPT = () => {
+  // G12: what the product copies is counted (its length only); the text itself is never read back or kept
+  try {
+    const cb = navigator.clipboard;
+    if (cb && cb.writeText && !cb.__jc) {
+      const write = cb.writeText.bind(cb);
+      cb.writeText = (t) => {
+        window.__jcCopied = String(t ?? '').length;
+        return write(t);
+      };
+      cb.__jc = true;
+    }
+  } catch {
+    /* no clipboard here */
+  }
   const seen = (window.__jcMsgs = window.__jcMsgs || []);
   const SEL = '[role=status],[role=alert],[aria-live],.toast,[class*="toast" i],[class*="snackbar" i],[class*="notification" i],[class*="flash" i],[class*="alert" i]';
   const take = (el) => {
@@ -4193,7 +4218,12 @@ async function view(what) {
   own.forEach((t, i) => holdsSecret(t) && masks.push(page.locator('body *').nth(i)));
   // the owner's rule: every picture a visitor judges is the VISIBLE screen of the device (the viewport), never the full page
   await page.screenshot({ path: shot, fullPage: false, mask: masks, maskColor: '#888', scale: 'css' }).catch(() => undefined);
-  const text = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+  let text = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+  // G11: what a person sees inside the product's own frames (a survey preview) is on the screen too
+  for (const f of await productFrames()) {
+    const t = await f.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+    if (t.trim()) text += `\n${t}`;
+  }
   const before = currentScreen;
  const measured = await measureScreen(shot, n);
   if (currentScreen !== before) {
@@ -4201,6 +4231,12 @@ async function view(what) {
     lastChange = null;
   }
   const controls = await controlsNow();
+  // G12: the length of what the product copied during this step (never the text)
+  const copiedN = await page.evaluate(() => {
+    const n = window.__jcCopied;
+    window.__jcCopied = undefined;
+    return typeof n === 'number' ? n : null;
+  }).catch(() => null);
   const msgs = await page.evaluate(() => (window.__jcMsgs || []).splice(0)).catch(() => []);
   const said = answers.splice(0);
   const probs = problemsNow.splice(0);
@@ -4214,15 +4250,41 @@ async function view(what) {
     path0 = '';
   }
   screenNow = { path: path0, fp: crypto.createHash('sha1').update([path0, ...lines].join('\n')).digest('hex').slice(0, 12), words: lines.join(' ').split(/\s+/).filter(Boolean).length, controls: controls.length, messages: msgs.length, seen: controls.map((c) => String(c).toLowerCase()) };
-  const out = { ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(pressFailed ? { notDone: pressFailed } : {}) };
+  const out = { ...(copiedN !== null ? { copied: `${copiedN} characters copied (the text is not kept)` } : {}), ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(pressFailed ? { notDone: pressFailed } : {}) };
   pressFailed = null;
   stopped = null;
   return out;
 }
 
-/** The controls a person can see and reach now: inside the viewport, and not covered by something else. */
+/** G11: the product's own frames on the screen (same-origin or another product origin); a frame of any other origin stays
+ * out (a known limit). */
+async function productFrames() {
+  const out = [];
+  if (!page) return out;
+  for (const f of page.frames()) {
+    if (f === page.mainFrame()) continue;
+    let o = '';
+    try {
+      o = new URL(f.url()).origin;
+    } catch {
+      continue;
+    }
+    if (!ORIGINS.has(o)) continue;
+    const el = await f.frameElement().catch(() => null);
+    const b = el ? await el.boundingBox().catch(() => null) : null;
+    if (b && b.width >= 1 && b.height >= 1) out.push(f);
+  }
+  return out;
+}
+/** The controls a person can see and reach now: inside the viewport, and not covered by something else (in the page and
+ * in the product's own frames). */
 async function controlsNow() {
-  return page
+  const all = [];
+  for (const root of [page, ...(await productFrames())]) all.push(...(await controlsIn(root)));
+  return all.slice(0, 120);
+}
+function controlsIn(root) {
+  return root
     .evaluate(() =>
       Array.from(document.querySelectorAll('a,button,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],input,select,textarea'))
         .filter((e) => {
@@ -4259,7 +4321,9 @@ const reach = (l) =>
  */
 async function control(name, pick = {}) {
   const roles = ['button', 'link', 'tab', 'menuitem', 'option', 'checkbox', 'radio'];
-  const tries = [...roles.map((r) => page.getByRole(r, { name, exact: true })), page.getByText(name, { exact: true }), ...roles.map((r) => page.getByRole(r, { name })), page.getByText(name)];
+  // G11: the page first, then the product's own frames, with the same rules
+  const roots = [page, ...(await productFrames())];
+  const tries = [...roots.flatMap((root) => [...roles.map((r) => root.getByRole(r, { name, exact: true })), root.getByText(name, { exact: true })]), ...roots.flatMap((root) => [...roles.map((r) => root.getByRole(r, { name })), root.getByText(name)])];
   let seen = null;
   let off = null; // G7: the first match that is off the screen, scrolled to before the one re-check
   const reachable = [];
@@ -4416,6 +4480,7 @@ async function freshSignIn(counted = true) {
   try {
     const old = context;
     context = await browser.newContext(CONTEXT_OPTIONS);
+    await grantClipboard(context);
     await context.route('**/*', ROUTE_HANDLER);
     context.on('response', CONTEXT_RESPONSE);
     await context.routeWebSocket(/.*/, SOCKET_HANDLER);

@@ -1,6 +1,6 @@
 {
   "name": "revealwhy",
-  "version": "2.18.1",
+  "version": "2.18.2",
   "description": "Find what stops people on your website and fix it from Claude Code: test visitors try it on a computer and two phones, each problem comes with fix instructions (sent to GitHub or Notion if you like), and a re-test shows whether the fix held.",
   "author": {
     "name": "RevealWhy",
