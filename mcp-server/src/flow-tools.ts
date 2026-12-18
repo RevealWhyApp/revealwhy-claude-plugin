@@ -14,7 +14,7 @@
  *    on without is "not checked", never a pass; test visitors are simulated and the output says so.
  *  - A ticket is previewed first (what leaves RevealWhy, masked) and sent only with the preview's hash.
  */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { z, type ZodRawShape } from "zod/v3";
 import { appUrl, untrusted, type Scope } from "./catalog.js";
 
@@ -33,13 +33,13 @@ export interface FlowCtx {
   plans: Map<string, Plan>;
   now: () => number;
 }
-export interface FlowResult { text: string; isError?: boolean }
+export interface FlowResult { image?: string; text: string; isError?: boolean }
 
 export interface FlowTool {
   name: string;
   title: string;
   description: string;
-  scope: Scope | "write:setup" | "write:accounts" | "write:tickets" | "write:confirm" | "write:fix_shipped" | "run:tests" | "read:job_check" | "write:jobs";
+  scope: Scope | "write:recording" | "write:setup" | "write:accounts" | "write:tickets" | "write:confirm" | "write:fix_shipped" | "run:tests" | "read:job_check" | "write:jobs";
   write: boolean;
   input: ZodRawShape;
   run: (args: Record<string, any>, ctx: FlowCtx) => Promise<FlowResult>;
@@ -547,7 +547,109 @@ const jobView = (j: any) => ({
   source: j?.source,
 });
 
+const walkDevice = z.enum(["computer","phone","tablet"]);
+const journeyId = z.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
+const roleId = z.string().regex(/^[a-z0-9_-]{1,64}$/);
+const short = z.string().trim().min(1).max(120);
+const leg = z.object({
+  id: journeyId, role: roleId, goal: z.string().trim().min(1).max(400),
+  done_when: z.array(short).min(1).max(5), devices: z.array(walkDevice).min(1).max(3),
+  chain: z.object({after:journeyId, gives:z.enum(["link","record","invite","text"]), what:short}).strict().optional()
+}).strict();
+const work: FlowTool[] = [
+  {
+    name:"find_journeys",title:"Find saved journeys without revealing earlier outcomes",scope:"read:job_check",write:false,
+    input:{search:z.string().max(120).optional(),role:roleId.optional(),offset:z.number().int().nonnegative().optional()},
+    description:"Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
+    run:async(a,c)=>{
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs");
+      if(!r.ok) return bad(r.error);
+      const q=(a.search??"").toLowerCase(), offset=a.offset??0;
+      const matches=(r.data.jobs??[]).filter((j:any)=>!j.archived && (!a.role||j.role===a.role) && (j.id.toLowerCase()===q||j.goal.toLowerCase().includes(q)));
+      return ok(json({version:r.data.version,count:matches.length,nextOffset:matches.length>offset+20?offset+20:null,
+        journeys:matches.slice(offset,offset+20).map((j:any)=>({id:j.id,role:j.role,goal:untrusted(j.goal),devices:j.devices??["computer"],after:j.chain?.after}))}));
+    }
+  },
+  {
+    name:"plan_journey",title:"Add a situation or a chain to the existing catalog",scope:"write:jobs",write:true,
+    input:{roles:z.array(z.object({id:roleId,who:z.string().trim().min(1).max(200)}).strict()).max(20).optional(),legs:z.array(leg).min(1).max(20)},
+    description:"Translate the user's situation into role goals and observable success. Preview additions only. Use chain.after to reference a prior leg with the same object. Supply only new roles. Save with import_jobs(preview_id, confirm:true) after approval. No replacement of existing journeys.",
+    run:async(a,c)=>{
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs");
+      if(!r.ok)return bad(r.error);
+      const roles=[...(r.data.roles??[])], prior=[...(r.data.jobs??[])];
+      for(const role of a.roles??[]){
+        if(roles.some(x=>x.id===role.id))return bad("Role already exists. Reuse its ID and omit its definition.");
+        roles.push(role);
+      }
+      for(const j of a.legs){
+        if(!roles.some(x=>x.id===j.role))return bad("Define the missing role first.");
+        if(prior.some(x=>x.id===j.id || (x.role===j.role && x.goal.trim().toLowerCase()===j.goal.toLowerCase())))return bad("ID or goal already exists. Use find_journeys.");
+        if(j.chain&&!prior.some(x=>x.id===j.chain.after))return bad("Add the sending leg before its receiver.");
+        prior.push({...j,source:"drafted"});
+      }
+      const id="jl_"+randomBytes(9).toString("hex");
+      for(const [key,h] of heldJobLists) if(c.now()-h.readAt>JOB_LIST_HOLD_MS) heldJobLists.delete(key);
+      heldJobLists.set(id,{id,projectId:c.projectId,readAt:c.now(),baseVersion:r.data.version??null,list:{schema:"job-list/1",roles,jobs:prior},source:"drafted"});
+      return ok(json({preview_id:id,saved:false,added:a.legs.map(jobView),total:prior.length,next:"Review and confirm this addition before saving."}));
+    }
+  },
+  {
+    name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
+    input:{id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+      step:z.discriminatedUnion("action",[
+        z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
+        z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
+        z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"])}).strict(),
+        z.object({action:z.literal("type"),label:short,text:z.string().max(400)}).strict()
+      ])},
+    description:"Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    run:async(a,c)=>{
+      const session=a.step.action==="start"?randomUUID():a.session;
+      if(!session)return bad("Start a fresh walk first.");
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
+      if(!r.ok)return bad(r.error);
+      if(r.data.stopped)return ok("Walk closed.");
+      const image=r.data.image;
+      if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo")||image.length>8000000)return bad("Missing screen. Stop this walk.");
+      return {text:json({session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
+    }
+  },
+  {
+    name:"create_journey_study",title:"Prepare a user test for friends or customers",scope:"write:studies",write:true,
+    input:{id:journeyId,version:z.number().int().positive(),start_url:z.string().url(),count:z.number().int().min(1).max(100),audience:z.enum(["general_public","customers","employees","students"]),confirm:z.boolean()},
+    description:"Create a camera-off, strictly masked participant study from one saved goal with individual links. Confirm the audience, site and number of links. Never send invitations. Requires read:job_check and write:studies. Participant consent and recorder setup are still needed.",
+    run:async(a,c)=>{
+      const get=c.raw??c.api;
+      const url=new URL(a.start_url);
+      if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash)return bad("Use a clean HTTPS start page.");
+      const proof=await get(p(c.projectId)+"/tests/site-verification");
+      if(!proof.ok||proof.data.origin!==url.origin||proof.data.status!=="verified")return bad("Use this product's verified website.");
+      const r=await get(p(c.projectId)+"/jobs");
+      if(!r.ok)return bad(r.error);
+      const j=r.data.jobs?.find((x:any)=>x.id===a.id&&!x.archived);
+      if(!j||r.data.version!==a.version)return bad("Refresh the saved journey first.");
+      const body={name:("["+j.id+" v"+a.version+"] "+j.goal).slice(0,120),taskText:j.goal,startUrl:url.href,maskMode:"strict",camera:"off",audience:a.audience};
+      if(!a.confirm)return ok(json({preview:untrusted(json(body)),links:a.count,created:false}));
+      const root=p(c.projectId)+"/studies";
+      const made=await get(root,"POST",body);
+      if(!made.ok)return bad(made.error);
+      const id=made.data.id;
+      if(!id)return bad("Study creation returned no ID. Check the study list before trying again.");
+      const links=await c.api(root+"/"+enc(id)+"/links","POST",{domains:[url.hostname],count:a.count});
+      return ok(json({studyId:id,created:true,sent:false,...(links.ok?{links:links.data}:{error:links.error,next:"Retry only create_participant_links with this study ID."})}));
+    }
+  },
+  {
+    name:"set_visitor_recording",title:"Start or stop recording for this product",scope:"write:recording",write:true,
+    input:{action:z.enum(["start","stop"]),confirmed:z.boolean()},
+    description:"Only for an explicit owner request about real visitor recording. This affects the entire product. Confirm consent and recorder installation before starting. Never enable it for a synthetic walk.",
+    run:async(a,c)=>a.confirmed?fromApi(await c.api(p(c.projectId)+"/recording/"+a.action,"POST",{})):bad("Confirm the product-wide recording change first.")
+  }
+];
+
 const jobs: FlowTool[] = [
+  ...work,
   {
     name: "import_jobs", title: "Import the product's job list", scope: "write:jobs", write: true,
     input: {

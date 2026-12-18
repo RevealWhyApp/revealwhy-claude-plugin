@@ -907,13 +907,13 @@ export const TOOLS: ToolDef[] = [
     name: "sign_in",
     title: "Sign in to RevealWhy",
     description:
-      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
+      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks request read:job_check, run:tests and write:job_import. Add write:jobs only to save new journeys. Add write:recording for product recording. Participant studies require a separate scoped product key with read:findings, read:job_check and write:studies. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
     scope: "none",
     method: "POST",
     input: {
       scopes: z
-        .array(z.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs"]))
-        .max(7)
+        .array(z.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs", "read:job_check", "write:job_import", "write:recording"]))
+        .max(10)
         .optional()
         .describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted."),
     },
@@ -1039,7 +1039,7 @@ export const TOOLS: ToolDef[] = [
     name: "create_participant_links",
     title: "Participant links",
     description:
-      "WRITE. Create one short participant link per participant for a camera study from create_gaze_study or list_gaze_studies, not a research study from create_study (count 1–100; labels P1…PN unless you give one). domains: the site domains the study runs on (the start URL's host). Each link is for one person: share them individually. Needs write:studies.",
+      "WRITE. Create one short participant link per participant for a user test from create_journey_study or a camera study from create_gaze_study or list_gaze_studies, not a research study from create_study (count 1–100; labels P1…PN unless you give one). domains: the site domains the study runs on (the start URL's host). Each link is for one person: share them individually. Needs write:studies.",
     scope: "write:studies",
     method: "POST",
     input: {

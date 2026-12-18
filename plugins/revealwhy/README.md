@@ -1,5 +1,18 @@
 # RevealWhy for Claude Code
 
+## Start with a situation
+
+> Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
+
+Use `find_journeys` to reuse an active goal. When missing, use `plan_journey` to preview goals, roles, handovers and success criteria. Confirm the preview before saving with `import_jobs`. Confirm the product, exact site and granted permissions before walking. Give each fresh visitor only a role, goal and current screen. Never supply code, past findings, expected controls or a route. Use `walk_journey` for protected browser steps and always stop the session. A login signal alone proves neither account access nor success. Keep the same request across handovers. Report missing access separately from product failures. Do not send mail, create accounts or enter passwords during a blind walk.
+
+> Prepare a user test of this journey for three friends. Give me the links to send myself.
+
+Use `create_journey_study` with the current journey ID and version, a verified HTTPS start page, audience and count. Preview with confirm=false, then confirm the details before creation. Camera stays off and masking is strict. Give each participant one private link. Never send invitations automatically. If only link creation failed, reuse the study ID with `create_participant_links`. This requires an owner-granted product key with read:findings, read:job_check and write:studies. Standard sign-in cannot grant study creation yet. Check recorder installation and consent before collecting data. Use `set_visitor_recording` only after explicit approval for the entire product. Keep real visits, participant tests and simulated walks separate.
+
+A browser step does not publish a result. Review evidence before uploading with job-check. Preview each external ticket and confirm its destination before sending. If the machine uses a network proxy, use a current Node.js release with environment proxy support. Restart Claude Code after plugin installation.
+
+
 **Find what stops people on your website, fix it from Claude Code, and check that the fix held.**
 
 Without it, you guess: visitors leave, and nobody can say exactly what broke or whether last week's fix worked.
@@ -31,7 +44,7 @@ of just those steps. The problem closes, or it comes back.
 ## What's included
 
 <!-- generated:tools -->
-**109 MCP tools**: 63 read-only, 41 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:jobs` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
+**114 MCP tools**: 64 read-only, 45 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:jobs` or `write:recording` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
 
 | Tool | What it does | Access |
 |---|---|---|
@@ -124,6 +137,10 @@ of just those steps. The problem closes, or it comes back.
 | `list_testers` | RevealWhy testers | read (`write:accounts`) |
 | `name_test_thing` | Name things on a test copy | **writes** (`write:setup`) |
 | `list_test_things` | Named things on a test copy | read (`write:setup`) |
+| `plan_journey` | Add a situation or a chain to the existing catalog | **writes** (`write:jobs`) |
+| `walk_journey` | Take one step in a protected browser | **writes** (`run:tests`) |
+| `create_journey_study` | Prepare a user test for friends or customers | **writes** (`write:studies`) |
+| `set_visitor_recording` | Start or stop recording for this product | **writes** (`write:recording`) |
 | `import_jobs` | Import the product's job list | **writes** (`write:jobs`) |
 | `plan_test` | Plan a test: read the estimate | read (`run:tests`) |
 | `start_test` | Start the test | **writes** (`run:tests`) |
@@ -134,6 +151,7 @@ of just those steps. The problem closes, or it comes back.
 | `list_test_issues` | Problems found | read (`read:findings`) |
 | `get_test_issue` | One problem found | read (`read:findings`) |
 | `why_could_not_tell` | Why a goal could not be told | read (`read:findings`) |
+| `find_journeys` | Find saved journeys without revealing earlier outcomes | read (`read:job_check`) |
 | `list_jobs` | The product's jobs and their latest checks | read (`read:job_check`) |
 | `get_latest_results` | The latest job check, short | read (`read:job_check`) |
 | `send_to_github` | Send a problem to GitHub | **writes** (`write:tickets`) |

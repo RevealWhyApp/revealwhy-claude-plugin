@@ -860,6 +860,7 @@ function markSession(after, answerTokens = [], whos = [], stores = []) {
   for (const t of [...SESSION.bearers, ...SESSION.refresh, ...SESSION.grants]) maskToken(t);
   // P1: this sign-in's own bearer (the access token its sign-in host answered, else its one bearer), for the cleanup
   SESSION.primaryBearer = (P.signin ?? []).find((t) => SESSION.bearers.has(t)) ?? (SESSION.bearers.size === 1 ? [...SESSION.bearers][0] : null);
+  SESSION.identityMismatch = mismatch;
   SESSION.identity = I;
   SESSION.active = true;
   SESSION.state = 'ours';
@@ -4193,13 +4194,16 @@ const watchPage = (pg) => {
   pg.on('pageerror', (e) => problem({ kind: 'page error', text: String(e?.message ?? e).split('\n')[0] }));
   pg.on('requestfailed', (r) => {
     const why = r.failure()?.errorText ?? '';
+    if (['stylesheet','font','script'].includes(r.resourceType()) && !/ERR_ABORTED/i.test(why)) degraded.add(r.resourceType());
     if (/BLOCKED_BY_CLIENT|ERR_ABORTED/i.test(why)) return; // our guard's refusals, and the page's own cancellations
     problem({ kind: 'failed request', method: r.method(), url: r.url(), text: why });
   });
   pg.on('response', (r) => {
+    if (r.status() >= 400 && ['stylesheet','font','script'].includes(r.request().resourceType())) degraded.add(r.request().resourceType());
     if (r.status() >= 400) problem({ kind: 'failed request', method: r.request().method(), url: r.url(), status: r.status() });
   });
 };
+const degraded = new Set();
 watchPage(page);
 const PAGE_RESPONSE = async (r) => {
   try {
@@ -4361,6 +4365,9 @@ function logAction(a, out, before = null) {
     ...(out?.stoppedByGuard ? { why: out.stoppedByGuard } : {}),
     ...(out?.step ? { step: out.step } : {}),
     ...(out?.url ? { screen: out.url, title: out.title } : {}),
+    ...(out?.messagesSeen?.length ? {messagesSeen: out.messagesSeen} : {}),
+    ...(out?.signInStatus ? {signInStatus: out.signInStatus} : {}),
+    ...(out?.resourceWarning ? {resourceWarning: out.resourceWarning} : {}),
     ...(out?.meaning?.length ? { meaning: out.meaning } : {}),
     ...(out?.screenshot ? { screenshot: path.basename(out.screenshot) } : {}),
     ...(out?.ms !== undefined ? { ms: out.ms } : {}),
@@ -4567,6 +4574,7 @@ async function view(what) {
   }
   screenNow = { path: path0, fp: crypto.createHash('sha1').update([path0, ...lines].join('\n')).digest('hex').slice(0, 12), words: lines.join(' ').split(/\s+/).filter(Boolean).length, controls: controls.length, messages: msgs.length, seen: controls.map((c) => String(c).toLowerCase()) };
   const out = { ...(copiedN !== null ? { copied: `${copiedN} characters copied (the text is not kept)` } : {}), ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(pressFailed ? { notDone: pressFailed } : {}) };
+  if (degraded.size) out.resourceWarning = 'Missing ' + [...degraded].join(', ') + '. Do not judge appearance or speed until repeated on an intact page.';
   if (originOf(page.url()) === START.origin && !SIGNIN_RUNNING && !holdsSecret(text)) {
     const dialog = await page.locator('dialog[open]:visible, [role="dialog"]:visible, [aria-modal="true"]:visible')
       .evaluateAll(nodes => nodes.length === 1 ? nodes[0].innerText : '').catch(() => '');
@@ -4603,18 +4611,19 @@ async function productFrames() {
 async function controlsNow() {
   const all = [];
   for (const root of [page, ...(await productFrames())]) all.push(...(await controlsIn(root)));
-  return all.slice(0, 120);
+  return [...new Set(all)].slice(0, 120);
 }
 function controlsIn(root) {
   return root
     .evaluate(() =>
-      Array.from(document.querySelectorAll('a,button,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],input,select,textarea'))
+      Array.from(document.querySelectorAll('a,button,summary,[tabindex="0"],[role=radio],[role=checkbox],[role=button],[role=link],[role=tab],[role=menuitem],[role=option],input,select,textarea'))
         .filter((e) => {
           const r = e.getBoundingClientRect();
           if (r.width < 1 || r.height < 1) return false;
           const cx = Math.min(Math.max(r.left + r.width / 2, 0), innerWidth - 1);
           const cy = Math.min(Math.max(r.top + r.height / 2, 0), innerHeight - 1);
           if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return false;
+          if (!e.checkVisibility({opacityProperty:true,visibilityProperty:true})) return false;
           const t = document.elementFromPoint(cx, cy);
           return !!t && (t === e || e.contains(t) || t.contains(e) || (e.labels && Array.from(e.labels).some((l) => l.contains(t))));
         })
@@ -5310,7 +5319,7 @@ async function act(a) {
       const f = await field(String(a.label ?? ''), { index: a.index });
       if (f?.outOfRange) return { refused: `there are ${f.outOfRange} boxes named "${a.label}": index is 1 to ${f.outOfRange}` };
       if (!f) return { refused: `no box "${a.label}" on the screen`, controls: (await controlsNow()).map(mask) };
-      if ((await f.getAttribute('type').catch(() => '')) === 'password') return { refused: 'password boxes are filled only by signin' };
+      if ((await f.getAttribute('type').catch(() => '')) === 'password') return { refused: 'Password fields require protected sign-in or isolated registration. Stop before submission and report incomplete coverage.' };
       // G28: a checkout page may be read; its payment fields (a card, its code, its expiry, the name on it) are never typed into
       const cardBox = await f.evaluate((e) => /^cc-/i.test(e.getAttribute('autocomplete') || '') || /(^|[^a-z])(card_?(number|num|no|cvc|cvv|exp\w*|holder|name)|cardnumber|cvc|cvv|csc|cc_?(num|number|exp\w*|name|csc))([^a-z]|$)/i.test(`${e.getAttribute('name') || ''} ${e.id || ''} ${e.getAttribute('aria-label') || ''}`)).catch(() => false);
       if (cardBox || /^(card number|credit card( number)?|cvc|cvv|security code|expiry( date)?|expiration( date)?|name on card)$/i.test(String(a.label ?? '').trim()) || luhn(t)) return { refused: 'payment fields are never typed into: stop here and report what the screen shows' };
@@ -5487,6 +5496,7 @@ async function act(a) {
       SIGNIN_RUNNING = true;
       SESSION.pending = { tokens: [], whos: [], signin: [], refresh: [], grants: [] };
       PRE_TOKENS = await preTokens();
+      const beforeCookies = new Set((await context.cookies()).map(c=>c.value));
       const wasActive = SESSION.active;
       SESSION.active = false; // a sign-in starts a fresh session: its marks are taken again when it is done
       let marked = false;
@@ -5511,7 +5521,7 @@ async function act(a) {
         // a sign-in page may do its own work before it submits (Auth0 Lock, a pre-submit call): wait for the page to move
         // on (up to 5 s) before the sign-in phase ends, so its own submit still counts as the sign-in
         const moved = page.waitForNavigation({ timeout: 5000 }).catch(() => undefined);
-        await last.press('Enter');
+        await last.press('Enter', { noWaitAfter: true });
         await moved;
         await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
         await signinSettled();
@@ -5567,6 +5577,23 @@ async function act(a) {
         SESSION.inSignIn = false;
         markSession(await context.cookies().catch(() => []), SESSION.pending.tokens, SESSION.pending.whos, stores);
         marked = true;
+        // A cookie can be a transaction or CSRF cookie on a rejected login.
+        const returned = ORIGINS.has(originOf(page.url()));
+        const challenge = await page.locator('input[type=password],input[autocomplete=one-time-code]').filter({visible:true}).count().catch(()=>1);
+        const rejected = await page.getByText(/could not read your account|unable to load your account|wrong (email|password)|invalid (email|password|credentials|username)|incorrect (email|password|username)|sign.in failed|account (is )?(locked|blocked)|too many attempts/i).filter({visible:true}).count().catch(()=>1);
+        const freshMark = [...SESSION.marks].some(([name, values])=>/session|auth|token|^sid$|^connect\.sid$/i.test(name) && [...values].some(v=>!beforeCookies.has(v)));
+        const freshToken = [...SESSION.bearers].some(t=>!PRE_TOKENS.has(t));
+        if (!returned || rejected || challenge || SESSION.identityMismatch || !(freshMark || freshToken)) {
+          SESSION.active = false;
+          SESSION.state = 'unknown';
+          SESSION.marks.clear();
+          SESSION.bearers.clear();
+          SESSION.refresh.clear();
+          SESSION.grants.clear();
+          SESSION.primaryBearer = null;
+          SIGNIN_RUNNING = false;
+          return { ...(await view('sign-in not verified')), signInStatus: rejected ? 'rejected' : 'unverified', refused: rejected ? 'Sign-in rejected. Do not retry this account.' : 'No confirmed sign-in. Check the sign-in service, challenge or session before continuing.' };
+        }
         // the writes held during the window go now, judged with our session; the screen shows their answer
         SIGNIN_RUNNING = false;
         for (const until = Date.now() + 5000; HELD.size && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
@@ -5676,6 +5703,9 @@ const server = http
           /* a body that is not JSON was answered with an error above */
         }
         res.writeHead(200, { 'content-type': 'application/json' });
+        if (env.JC_SCREENSHOTS_ONLY === '1') {
+          for (const key of Object.keys(out)) if (!['screenshot','step','log','cite','refused','resourceWarning','signInStatus','stopped','stoppedByGuard','error'].includes(key)) delete out[key];
+        }
         res.end(JSON.stringify(out));
       });
     });
@@ -5696,7 +5726,7 @@ server.on('listening', async () => {
   for (const k of SWITCH_NAMES) if (SWITCHES[k]) note(switchesLog, { switch: k, on: true, by: ALLOW_BY, run: runId(), origins: [...ACT] });
   const first = await view('start');
   first.log = logAction({ action: 'start', url: START.toString() }, first);
-  console.log(JSON.stringify({ ready: true, token: TOKEN, mode: MODE, act: [...ACT], header: accountHeader(), port, first: { url: first.url, title: first.title, screenshot: first.screenshot, log: first.log, stoppedByGuard: first.stoppedByGuard, ...(first.measured ? { measured: first.measured } : {}) } }));
+  console.log(JSON.stringify({ ready: true, token: TOKEN, mode: MODE, act: [...ACT], header: accountHeader(), port, first: env.JC_SCREENSHOTS_ONLY === '1' ? { screenshot:first.screenshot, stoppedByGuard:first.stoppedByGuard, resourceWarning:first.resourceWarning } : { url: first.url, title: first.title, screenshot: first.screenshot, log: first.log, stoppedByGuard: first.stoppedByGuard, ...(first.measured ? { measured: first.measured } : {}) } }));
 });
 if (!IMPORTED) server.listen(port, '127.0.0.1');
 

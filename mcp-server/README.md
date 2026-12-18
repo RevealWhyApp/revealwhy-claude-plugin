@@ -41,7 +41,18 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (109: 63 read-only, 41 writes, 5 that connect without a key)
+## Tools (114: 64 read-only, 45 writes, 5 that connect without a key)
+## Start with a situation
+
+> Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
+
+Use `find_journeys` to reuse an active goal. When missing, use `plan_journey` to preview goals, roles, handovers and success criteria. Confirm the preview before saving with `import_jobs`. Confirm the product, exact site and granted permissions before walking. Give each fresh visitor only a role, goal and current screen. Never supply code, past findings, expected controls or a route. Use `walk_journey` for protected browser steps and always stop the session. A login signal alone proves neither account access nor success. Keep the same request across handovers. Report missing access separately from product failures. Do not send mail, create accounts or enter passwords during a blind walk.
+
+> Prepare a user test of this journey for three friends. Give me the links to send myself.
+
+Use `create_journey_study` with the current journey ID and version, a verified HTTPS start page, audience and count. Preview with confirm=false, then confirm the details before creation. Camera stays off and masking is strict. Give each participant one private link. Never send invitations automatically. If only link creation failed, reuse the study ID with `create_participant_links`. This requires an owner-granted product key with read:findings, read:job_check and write:studies. Standard sign-in cannot grant study creation yet. Check recorder installation and consent before collecting data. Use `set_visitor_recording` only after explicit approval for the entire product. Keep real visits, participant tests and simulated walks separate.
+
+A browser step does not publish a result. Review evidence before uploading with job-check. Preview each external ticket and confirm its destination before sending. If the machine uses a network proxy, use a current Node.js release with environment proxy support. Restart Claude Code after plugin installation.
 
 Every tool except the connect-without-a-key tools (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`,
 `add_product`) takes an optional `projectId`, which defaults to `REVEALWHY_PROJECT_ID`.

@@ -13,6 +13,7 @@ export const PLAIN_SCOPES: Record<string, string> = {
   "write:fix_shipped": "mark fixes shipped",
   "run:synthetic": "run AI shoppers",
   "write:confirm": "confirm goals' steps for paid runs",
+  "write:studies": "create participant studies and links",
   "write:recording": "turn recording of real visitors on or off",
   "write:profiles": "write test visitors' profiles",
   "write:issues": "change problems' status",

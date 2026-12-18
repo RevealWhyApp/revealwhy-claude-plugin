@@ -50,6 +50,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import * as http from 'node:http';
+if (process.env.NODE_USE_ENV_PROXY !== '0' && (process.env.HTTPS_PROXY || process.env.https_proxy)) http.setGlobalProxyFromEnv?.();
 
 /** The RevealWhy address. Single placeholder, like the README's PUBLIC_REPO: replace once the public host is fixed. */
 // the RevealWhy API (the same host as the revealwhy plugin's MCP server); REVEALWHY_HOST or --host overrides it
@@ -117,7 +119,8 @@ async function call(host, method, p, { token, json, body, type } = {}) {
     redirect: 'error', // a key never follows a redirect elsewhere
     headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(json !== undefined ? { 'content-type': 'application/json' } : type ? { 'content-type': type } : {}) },
     body: json !== undefined ? JSON.stringify(json) : body,
-  });
+  }).catch(() => null);
+  if (!r) return { status: 0, data: {error:'Cannot reach RevealWhy. Check your network and proxy settings before retrying.'} };
   const text = await r.text();
   let data = null;
   try {
@@ -782,10 +785,10 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
 } else if (cmd === 'preview' || cmd === 'upload') {
   const run = path.resolve(one('--run') ?? '');
   const l = link();
-  if (!l || !safeId(l.productId)) fail('this repository is not connected to RevealWhy ("/job-check connect")');
-  const stored = readJson(keyFile(l.productId));
-  if (!stored?.key) fail(`this machine holds no key for ${l.productName}: connect again to join it`);
-  if (checkHost(stored.host) !== checkHost(l.host)) fail('the key on this machine is for another RevealWhy address than this repository’s link');
+  const stored = l && safeId(l.productId) ? readJson(keyFile(l.productId)) : null;
+  const offline = !stored?.key;
+  if (offline && cmd !== 'preview') fail('Connect this product first and preview again before uploading.');
+  if (!offline && checkHost(stored.host) !== checkHost(l.host)) fail('The key and product are on different RevealWhy hosts.');
   const m = manifestOf(run, { release: one('--release'), replays: one('--replays'), recordings: has('--recordings') });
   if (m.error) fail(m.error);
   // A folder configured for one staging site must never forward another site's screenshots.
@@ -802,7 +805,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     const byType = {};
     for (const i of m.files) byType[i.role] = { count: (byType[i.role]?.count ?? 0) + 1, bytes: (byType[i.role]?.bytes ?? 0) + i.bytes };
     const shown = {
-      to: `${l.productName} (${l.host})`,
+      to: offline ? 'Offline · no destination' : `${l.productName} (${l.host})`,
       jobs: m.manifest.result.jobs.map((j) => `${j.id} ${j.verdict}`),
       findings: m.manifest.result.findings.length,
       files: byType,
@@ -816,8 +819,12 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
           : 'Text only. Includes the job list, results and findings. Review them before uploading.',
       ...(m.manifest.release_label ? { release: m.manifest.release_label } : {}),
     };
+    if (offline) {
+      out({ ok: true, preview: shown, next: 'Connect and preview again to upload. Nothing was sent.' });
+    } else {
     fs.writeFileSync(previewFile, JSON.stringify({ sha: m.sha, productId: l.productId, shown, files: m.files }, null, 1));
     out({ ok: true, preview: shown, file: previewFile, next: 'Show this to the user. Only if they say yes: connect.mjs upload --run <run> --yes' });
+    }
   } else {
     if (!has('--yes')) fail('nothing is sent without the user’s yes (--yes), after they have seen the preview');
     const pv = readJson(previewFile);

@@ -103,6 +103,7 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
   const screenshot = path.join(folder, r.data.step + '.png');
   fs.writeFileSync(screenshot, Buffer.from(r.data.image, 'base64'), { mode: 0o600, flag: 'wx' });
   const entry = {
+    id, device, sessionSignal: r.data.signedIn === true,
     line: r.data.step,
     action: step.action,
     screen: site.origin,
@@ -112,5 +113,6 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
     direction: step.direction,
   };
   fs.appendFileSync(path.join(folder, 'actions.jsonl'), JSON.stringify(entry) + '\n', { mode: 0o600 });
+  if (step.action === "signin" && !entry.sessionSignal) return { ok: false, screenshot, line: entry.line, sessionSignal: false, error: "Sign-in unconfirmed. Stop and review the screen before continuing." };
   return { ok: true, screenshot, line: entry.line, sessionSignal: r.data.signedIn === true };
 }
