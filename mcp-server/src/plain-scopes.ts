@@ -20,6 +20,9 @@ export const PLAIN_SCOPES: Record<string, string> = {
   "write:job_import": "save job-check runs",
   "read:job_check": "read job checks",
   "read:attention": "use attention on screens",
+  // JOURNEYS (0245)
+  "write:jobs": "change the list of jobs",
+  "write:runs": "ask for checks of jobs",
 };
 
 /** "read results, read problems and run tests" */

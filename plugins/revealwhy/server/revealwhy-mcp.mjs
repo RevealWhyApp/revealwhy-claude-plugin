@@ -22340,11 +22340,11 @@ ${JOURNEY_DISCLAIMER}`
   {
     name: "sign_in",
     title: "Sign in to RevealWhy",
-    description: 'Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings). Then call sign_in_status until it says signed in. No key ever passes through the chat.',
+    description: 'Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product\'s job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.',
     scope: "none",
     method: "POST",
     input: {
-      scopes: external_exports.array(external_exports.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm"])).max(7).optional().describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted.")
+      scopes: external_exports.array(external_exports.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs"])).max(7).optional().describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted.")
     },
     path: () => `/api/free/start`,
     special: "sign_in"
@@ -23038,6 +23038,107 @@ var setup = [
 ];
 var DEVICES = external_exports.array(external_exports.string().min(1).max(40)).max(8).optional().describe("Screen sizes to test on (leave out for the default)");
 var VISITORS = external_exports.union([external_exports.literal(1), external_exports.literal(3), external_exports.literal(5)]).optional().describe("Test visitors for each goal: 1, 3 or 5");
+var heldJobLists = /* @__PURE__ */ new Map();
+var JOB_LIST_HOLD_MS = 30 * 6e4;
+var VERDICT_SAY = { done: "done", done_with_struggle: "done with a struggle", not_done: "not done", could_not_tell: "could not tell (our check stopped: not a pass, not a failure)" };
+var jobView = (j) => ({
+  id: j?.id,
+  role: j?.role,
+  goal: untrusted(j?.goal ?? ""),
+  done_when: Array.isArray(j?.done_when) ? j.done_when.map((x) => untrusted(x)) : [],
+  ...Array.isArray(j?.devices) ? { devices: j.devices } : {},
+  ...j?.chain ? { chain: { after: j.chain.after, gives: j.chain.gives, what: untrusted(j.chain.what ?? "") } } : {},
+  ...Array.isArray(j?.limits) ? { limits: j.limits.map((l) => ({ rule: l?.rule, ...l?.until ? { until: untrusted(l.until) } : {} })) } : {},
+  source: j?.source
+});
+var jobs = [
+  {
+    name: "import_jobs",
+    title: "Import the product's job list",
+    scope: "write:jobs",
+    write: true,
+    input: {
+      text: external_exports.string().min(1).max(100 * 1024).optional().describe("The jobs as the person wrote them: JSON or YAML (job-list/1 or jobs.yaml), a markdown table, a numbered list, or plain prose"),
+      preview_id: external_exports.string().regex(/^jl_[0-9a-f]{18}$/).optional().describe("The preview_id the first call gave, to save that list"),
+      confirm: external_exports.boolean().optional().describe("true, with preview_id, once the person said yes to the list")
+    },
+    description: "Two calls. First { text }: RevealWhy reads the person's jobs into the job list (job-list/1) and stores NOTHING; you get the list, its problems (each with its path) and a preview_id when it is clean. Show the person the list. Only after they say yes, call { preview_id, confirm: true }: that exact list is saved as the product's next version (refused if the list changed since the preview: preview again). Needs a key an owner gave with \u201Cchange your list of jobs\u201D (write:jobs).",
+    run: async (a, c) => {
+      const call = c.raw ?? c.api;
+      if (a.preview_id) {
+        if (a.confirm !== true) return bad("To save the previewed list, call import_jobs with preview_id and confirm: true, after the person said yes. Nothing was saved.");
+        const held = heldJobLists.get(a.preview_id);
+        if (!held || held.projectId !== c.projectId) return bad("No preview with that preview_id for this product in this session. Call import_jobs with the text first.");
+        if (c.now() - held.readAt > JOB_LIST_HOLD_MS) {
+          heldJobLists.delete(held.id);
+          return bad("That preview is more than 30 minutes old. Call import_jobs with the text again.");
+        }
+        heldJobLists.delete(held.id);
+        const r = await call(`${p(c.projectId)}/jobs`, "PUT", { base_version: held.baseVersion, ...held.list, source: held.source });
+        if (!r.ok) return bad(`${r.error} Nothing was saved. Call import_jobs with the text again to preview it against the list as it is now.`);
+        return ok(json({ saved: true, version: r.data?.version, jobs: held.list.jobs.length, next: "Saved. list_jobs shows each job with its latest check." }));
+      }
+      if (!a.text) return bad("Give the jobs as text (first call), or a preview_id with confirm: true (second call).");
+      const pv = await call(`${p(c.projectId)}/jobs/preview`, "POST", { text: a.text });
+      if (!pv.ok) return bad(pv.error);
+      const cur = await call(`${p(c.projectId)}/jobs`);
+      if (!cur.ok) return bad(cur.error);
+      const problems = Array.isArray(pv.data?.problems) ? pv.data.problems : [];
+      const roles = Array.isArray(pv.data?.roles) ? pv.data.roles : [];
+      const list = Array.isArray(pv.data?.jobs) ? pv.data.jobs : [];
+      const preview = { roles: roles.map((r) => ({ id: r?.id, who: untrusted(r?.who ?? "") })), jobs: list.map(jobView), problems: problems.map((x) => ({ code: x?.code, path: x?.path, message: x?.message })) };
+      if (problems.length || !list.length) return ok(json({ preview, preview_id: null, saved: false, next: "The list has problems (each names its path). Fix the text with the person and call import_jobs with it again. Nothing was saved." }));
+      const id = `jl_${randomBytes(9).toString("hex")}`;
+      for (const [k, h] of heldJobLists) if (c.now() - h.readAt > JOB_LIST_HOLD_MS) heldJobLists.delete(k);
+      heldJobLists.set(id, { id, projectId: c.projectId, readAt: c.now(), baseVersion: typeof cur.data?.version === "number" ? cur.data.version : null, list: { schema: "job-list/1", roles, jobs: list }, source: list.every((j) => j?.source === "pasted") ? "pasted" : "drafted" });
+      return ok(json({ preview, preview_id: id, replaces_version: cur.data?.version ?? null, saved: false, next: "Show the person this list. Only when they say yes, call import_jobs with this preview_id and confirm: true. Nothing is saved before that." }));
+    }
+  },
+  {
+    name: "list_jobs",
+    title: "The product's jobs and their latest checks",
+    scope: "read:job_check",
+    write: false,
+    input: {},
+    description: "The product's journeys (its jobs): each with its latest check (each route and device's verdict), the trend of its last 5 checks, and its open findings, worst first, with the job list's version. \u201Ccould not tell\u201D is our check stopping: never a pass.",
+    run: async (_a, c) => fromApi(await c.api(`${p(c.projectId)}/jobs/journeys`), (d) => json({
+      version: d?.version ?? null,
+      journeys: (d?.journeys ?? []).map((j) => ({
+        key: j.key,
+        goal: j.goal ? untrusted(j.goal) : null,
+        role: j.role,
+        in_list: j.in_list,
+        latest: j.latest ? { checked_at: j.latest.checked_at, release_no: j.latest.release_no, verdicts: (j.latest.verdicts ?? []).map((v) => ({ route: v.route, device: v.device, verdict: VERDICT_SAY[v.verdict] ?? v.verdict })) } : null,
+        trend: (j.trend ?? []).map((t) => VERDICT_SAY[t.verdict] ?? t.verdict),
+        open: j.open
+      })),
+      note: d?.version === null ? "No job list is saved yet: these are the jobs the checks walked. import_jobs saves one." : void 0
+    }))
+  },
+  {
+    name: "get_latest_results",
+    title: "The latest job check, short",
+    scope: "read:job_check",
+    write: false,
+    input: {},
+    description: "The newest job check sent to RevealWhy, kept short: each job's verdict and why (a job this check did not walk says so, with its last result), and the open findings with their words.",
+    run: async (_a, c) => {
+      const l = await c.api(`${p(c.projectId)}/job-imports`);
+      if (!l.ok) return bad(l.error);
+      const newest = (l.data?.imports ?? [])[0];
+      if (!newest) return ok("No job check has been sent to RevealWhy for this product yet.");
+      const r = await c.api(`${p(c.projectId)}/job-imports/${enc2(newest.id)}`);
+      if (!r.ok) return bad(r.error);
+      const d = r.data ?? {};
+      const open = (f) => (f?.status ?? "open") === "open";
+      return ok(json({
+        check: { id: d.id, release: d.release, release_label: d.release_label ?? null, ran_at: d.ran_at },
+        jobs: (d.jobs ?? []).map((j) => ({ id: j.id, name: untrusted(j.name ?? ""), verdict: VERDICT_SAY[j.verdict] ?? j.verdict, why: untrusted(j.line ?? ""), walked_in_this_check: j.checked !== false })),
+        open_findings: [...(d.findings ?? []).filter(open), ...(d.earlier_findings ?? []).filter(open)].map((f) => ({ key: f.key, job_id: f.job_id, text: f.text, severity: f.severity, ...f.checked === false ? { not_checked_in_this_check: true } : {} }))
+      }));
+    }
+  }
+];
 var run = [
   {
     name: "plan_test",
@@ -23350,8 +23451,10 @@ var automate = [
     run: async (a, c) => fromApi(await c.api(`${p(c.projectId)}/task-schedules/${a.kind}`, "PATCH", { enabled: false }))
   }
 ];
-var FLOW_TOOLS = [...setup, ...run, ...results, ...fixing, ...report, ...automate];
-var FLOW_STEPS = { setup: setup.map((t) => t.name), run: run.map((t) => t.name), results: results.map((t) => t.name), fixing: fixing.map((t) => t.name), report: report.map((t) => t.name), automate: automate.map((t) => t.name) };
+var setupAll = [...setup, ...jobs.filter((t) => t.write)];
+var resultsAll = [...results, ...jobs.filter((t) => !t.write)];
+var FLOW_TOOLS = [...setupAll, ...run, ...resultsAll, ...fixing, ...report, ...automate];
+var FLOW_STEPS = { setup: setupAll.map((t) => t.name), run: run.map((t) => t.name), results: resultsAll.map((t) => t.name), fixing: fixing.map((t) => t.name), report: report.map((t) => t.name), automate: automate.map((t) => t.name) };
 
 // src/plain-scopes.ts
 var PLAIN_SCOPES = {
@@ -23371,7 +23474,10 @@ var PLAIN_SCOPES = {
   // JOB-IMPORT: the job-check plugin's three boxes
   "write:job_import": "save job-check runs",
   "read:job_check": "read job checks",
-  "read:attention": "use attention on screens"
+  "read:attention": "use attention on screens",
+  // JOURNEYS (0245)
+  "write:jobs": "change the list of jobs",
+  "write:runs": "ask for checks of jobs"
 };
 function plainScopes(scopes) {
   const known = scopes.filter((s) => PLAIN_SCOPES[s] !== void 0).map((s) => PLAIN_SCOPES[s]);
@@ -23380,7 +23486,7 @@ function plainScopes(scopes) {
 }
 
 // src/index.ts
-var VERSION = "2.18.2";
+var VERSION = "2.20.0";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23403,7 +23509,7 @@ var keyRejected = false;
 var FINDINGS_FIXTURE = env("FINDINGS_FIXTURE");
 var MAX_CHARS = Number(env("MAX_RESPONSE_CHARS")) || 6e4;
 var SETUP_HINT = "No account yet? Call start_free: it starts a free project (no card) and connects this session. Otherwise set REVEALWHY_API_KEY to a key: for the problems your tests find, a key for a coding agent (RevealWhy \u2192 your product \u2192 Settings \u2192 Coding agents); for recorded real visits, a key from Keys (https://my.revealwhy.com/p/<product id>/keys, scopes read:analytics + read:findings; add write:findings for report_fix / set_finding_status) and REVEALWHY_PROJECT_ID to your project ID, then restart Claude Code.";
-var AGENT_KEY_ONLY_SCOPES = /* @__PURE__ */ new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording"]);
+var AGENT_KEY_ONLY_SCOPES = /* @__PURE__ */ new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording", "write:jobs", "write:runs"]);
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 function cap(s) {
   if (s.length <= MAX_CHARS) return s;
@@ -23827,7 +23933,9 @@ async function runFlowTool(tool, args) {
     api: async (path, method = "GET", body) => {
       const r = await apiCall(path, tool.scope, method, body);
       return r.ok ? { ok: true, data: fenceUntrusted(r.data) } : r;
-    }
+    },
+    // only for data a tool sends back unchanged (import_jobs' previewed list); never shown as it is
+    raw: (path, method = "GET", body) => apiCall(path, tool.scope, method, body)
   };
   const out = await tool.run(args, ctx);
   return text(cap(out.text), out.isError);

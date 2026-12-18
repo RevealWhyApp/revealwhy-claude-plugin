@@ -41,7 +41,7 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (106: 61 read-only, 40 writes, 5 that connect without a key)
+## Tools (109: 63 read-only, 41 writes, 5 that connect without a key)
 
 Every tool except the connect-without-a-key tools (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`,
 `add_product`) takes an optional `projectId`, which defaults to `REVEALWHY_PROJECT_ID`.
@@ -119,6 +119,7 @@ never implied by `manage:project`, and only work while the person who made the k
 | | `start_test`, `stop_test`, `get_test_progress` | `start_test` is refused without the `plan_id` and starts exactly that plan |
 | | `check_preview` | A paid test of a preview address; needs a `plan_id` too |
 | Results | `get_test_results`, `list_test_issues`, `get_test_issue`, `why_could_not_tell` | As honest as the app: thin results give counts only, could-not-tell is never a pass, test visitors are simulated. `get_test_issue` returns the finding page's own data (the Finding contract: headline, context, steps, expected vs happened, cause, fix, done when, the developer block), what holds it back, and a link to the page for its pictures and replay |
+| Jobs | `import_jobs`, `list_jobs`, `get_latest_results` | The product's job list (job-list/1) and its journeys. `import_jobs` previews pasted jobs (stores nothing), then saves exactly that list only with `confirm: true` and the `preview_id`, after the person said yes (a key an owner gave with `write:jobs`). `list_jobs`: each job's latest check, trend and open findings. `get_latest_results`: the newest job check, short (`read:job_check`) |
 | Fixing | `send_to_github`, `send_to_notion` | Preview first (what leaves RevealWhy, masked), then send with the preview's hash |
 | | `mark_fix_shipped`, `retest` | A fix is deployed; test it again |
 | Report | `get_test_report` | Markdown, from the same reads as the app |
