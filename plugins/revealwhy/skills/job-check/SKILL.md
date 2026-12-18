@@ -1,9 +1,22 @@
 ---
 name: job-check
-description: "Run all saved journeys for a connected RevealWhy product (including requests in other languages). Check whether newcomers can do their jobs in your product: draft the customer jobs from the code, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. Use when: can customers do X, job check, check the customer jobs, blind test my product, where do people get lost, usability check, what got harder after this change."
+description: "Run all saved journeys for a connected RevealWhy product (including requests in other languages). Check whether newcomers can do their jobs in your product: reuse saved journeys or draft them from the user’s goals, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. Use when: can customers do X, job check, check the customer jobs, blind test my product, where do people get lost, usability check, what got harder after this change."
 ---
 
 # Job check
+
+## Start with a situation
+
+> Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
+
+Use `find_journeys` to reuse an active goal. When missing, use `plan_journey` to preview goals, roles, handovers and success criteria. Confirm the preview before saving with `import_jobs`. Confirm the product, exact site and granted permissions before walking. Give each fresh visitor only a role, goal and current screen. Never supply code, past findings, expected controls or a route. Use `walk_journey` for protected browser steps and always stop the session. A login signal alone proves neither account access nor success. Keep the same request across handovers. Report missing access separately from product failures. Do not send mail, create accounts or enter passwords during a blind walk.
+
+> Prepare a user test of this journey for three friends. Give me the links to send myself.
+
+Use `create_journey_study` with the current journey ID and version, a verified HTTPS start page, audience and count. Preview with confirm=false, then confirm the details before creation. Camera stays off and masking is strict. Give each participant one private link. Never send invitations automatically. If only link creation failed, reuse the study ID with `create_participant_links`. This requires an owner-granted product key with read:findings, read:job_check and write:studies. Standard sign-in cannot grant study creation yet. Check recorder installation and consent before collecting data. Use `set_visitor_recording` only after explicit approval for the entire product. Keep real visits, participant tests and simulated walks separate.
+
+A browser step does not publish a result. Review evidence before uploading with job-check. Preview each external ticket and confirm its destination before sending. If the machine uses a network proxy, use a current Node.js release with environment proxy support. Restart Claude Code after plugin installation.
+
 
 ## Run all saved journeys for a product
 
@@ -19,7 +32,7 @@ This is the default for a request like “Run all journeys for Atlas” in any l
 ## Local discovery only
 
 You check a product against its customers' jobs:
-1. Draft the jobs from the code.
+1. Draft jobs from the user’s goals. Use source material only if explicitly requested for separate planning.
 2. Confirm them with the user.
 3. Walk each job as a newcomer in a real browser.
 4. Report one verdict per job, with screenshots.
@@ -87,7 +100,7 @@ Start every driver from the browser folder it names.
 
 **First, check that this plugin's guard is live.** It loads only when Claude Code starts, so a plugin installed during this session has no guard yet. Use the `Read` tool on `<your home folder>/.job-check/guard-check.account` (an absolute path; the file does not exist, and you write nothing).
 - If the answer is **job-check's refusal** ("the test account file is read only by the browser driver"), the guard is live. Go on.
-- If it says the file **does not exist**, the guard is not live. Tell the user to restart Claude Code (or to add the guard as a project hook: see the README) and run job-check again. Until then, don't ask for or use any real test account: continue look-only and signed out, or stop.
+- If it says the file **does not exist**, the guard is not live. Tell the user to restart Claude Code and run job-check again. Until then, don't ask for or use any real test account: continue look-only and signed out, or stop.
 - Also check that the `job-check-visitor` agent exists (it appears in the Agent tool's list). Without it the walks are not blind; see section 2.
 
 **Ask the user, in plain chat:**

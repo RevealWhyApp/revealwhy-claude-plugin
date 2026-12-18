@@ -1,5 +1,18 @@
 # RevealWhy for Claude Code
 
+## Start with a situation
+
+> Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
+
+Use `find_journeys` to reuse an active goal. When missing, use `plan_journey` to preview goals, roles, handovers and success criteria. Confirm the preview before saving with `import_jobs`. Confirm the product, exact site and granted permissions before walking. Give each fresh visitor only a role, goal and current screen. Never supply code, past findings, expected controls or a route. Use `walk_journey` for protected browser steps and always stop the session. A login signal alone proves neither account access nor success. Keep the same request across handovers. Report missing access separately from product failures. Do not send mail, create accounts or enter passwords during a blind walk.
+
+> Prepare a user test of this journey for three friends. Give me the links to send myself.
+
+Use `create_journey_study` with the current journey ID and version, a verified HTTPS start page, audience and count. Preview with confirm=false, then confirm the details before creation. Camera stays off and masking is strict. Give each participant one private link. Never send invitations automatically. If only link creation failed, reuse the study ID with `create_participant_links`. This requires an owner-granted product key with read:findings, read:job_check and write:studies. Standard sign-in cannot grant study creation yet. Check recorder installation and consent before collecting data. Use `set_visitor_recording` only after explicit approval for the entire product. Keep real visits, participant tests and simulated walks separate.
+
+A browser step does not publish a result. Review evidence before uploading with job-check. Preview each external ticket and confirm its destination before sending. If the machine uses a network proxy, use a current Node.js release with environment proxy support. Restart Claude Code after plugin installation.
+
+
 **Test your website with test visitors, read what went wrong, and send the problems to GitHub or Notion, all from Claude Code.**
 
 RevealWhy sends test visitors through your website, each with their own goal, and tells you where they got stuck.
@@ -214,7 +227,7 @@ the others are for the earlier analytics product.
 | Skill | For |
 |---|---|
 | `test-this-project` | Test this project with RevealWhy: drive the whole test flow from here, in the app's order: set up the product, plan and run a test with simulated visitors, read the results, turn problems into GitHub or Notion tickets, report fixes, re-test, write a report and set a schedule. |
-| `job-check` | Check whether newcomers can do their jobs in your product: draft the customer jobs from the code, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. |
+| `job-check` | Check whether newcomers can do their jobs in your product: reuse saved journeys or draft them from the user’s goals, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. |
 | `ab-test-readout` | Read out A/B test and experiment results correctly — winner, loser or inconclusive, lift, sample ratio mismatch (SRM) and whether it's safe to call — plus the cumulative impact scoreboard. |
 | `ai-agent-traffic` | Measure how AI assistants and bots (ChatGPT, Claude, Perplexity, Gemini agents, crawlers) visit and read your website versus humans — volume, trend and which pages they read — for AI visibility / GEO (generative engine optimization). |
 | `cro-audit` | Full website conversion (CRO) audit grounded in real visitor behaviour — KPIs, where visitors drop off, ignored CTAs, unread content, and a ranked fix list with evidence, confidence and expected lift. |

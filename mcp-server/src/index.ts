@@ -7,6 +7,10 @@
  * a real RevealWhy API route (see catalog.ts); the server never invents data — the honesty contract
  * (basis, confidence, priors-not-promises) is carried through verbatim from the API payloads.
  */
+import * as http from "node:http";
+if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
+  (http as typeof http & { setGlobalProxyFromEnv?: () => unknown }).setGlobalProxyFromEnv?.();
+}
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v3";
@@ -17,7 +21,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.20.0";
+export const VERSION = "2.21.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -62,7 +66,7 @@ const SETUP_HINT =
 /** The permissions only the owner's key for a coding agent carries (the server's TESTING_KEY_SCOPES): Keys never makes them. */
 const AGENT_KEY_ONLY_SCOPES = new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording", "write:jobs", "write:runs"]);
 
-type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
+type ToolResult = { content: ({ type: "text"; text: string } | { type:"image"; data:string; mimeType:"image/png" })[]; isError?: boolean };
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError } : {}) });
 
 function cap(s: string): string {
@@ -150,6 +154,7 @@ async function apiCall(
   let res: Response;
   try {
     res = await fetch(`${API_URL}${path}`, {
+      redirect: "error",
       method,
       headers: {
         ...(API_KEY ? { "X-API-Key": API_KEY } : {}),
@@ -232,6 +237,7 @@ const server = new McpServer(
       "(writes need a write:findings key). Never describe a fix as working until its status is verified. " +
       "A/B tests and user tests you create are drafts: tell the person the owner starts them in RevealWhy; nothing reaches visitors " +
       "or participants before that. Label predict_attention output Predicted and screen_variants output a simulated check (an AI walk-through), never measured. " +
+      "For a situation in the user’s own words use find_journeys before reading any findings. If absent, plan_journey with the sender and recipient tied to one record. Confirm and save with import_jobs. Use walk_journey from a fresh visitor per role and device. An alternative path never proves a fix. Stop all sessions. Offer create_journey_study for human tests. Only share confirmed findings through the configured tracker with permission. " +
       "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, start_ownership_proof, check_ownership, allow_on_own_address, list_kinds, add_kind, describe_kind, write_kind_profile, read_kind_profile, list_test_goals, add_test_goal, draft_goal_steps, confirm_test_goal, make_tester, add_test_account, set_sign_in_service), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
       "Rules: read plan_test's estimate and show it to the person before start_test; never describe a test visitor as a real visitor (they are simulated); a result with only counts stays counts; could not tell is never a pass; not checked is never a pass. " +
       "You cannot turn on a live-site switch or a test-payment tick, or give a password: those are the owner's, in the app. With the confirm permission the owner ticked, you also confirm a goal's steps (confirm_test_goal), mark a profile read (read_kind_profile) and allow test visitors to do everything on the site's own address (allow_on_own_address): each only exactly what you read (its hash, its warning), and the owner sees each as done by you and can undo it. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
@@ -602,7 +608,9 @@ async function runFlowTool(tool: FlowTool, args: Record<string, any>): Promise<T
     raw: (path: string, method: FlowMethod = "GET", body?: Record<string, unknown>) => apiCall(path, tool.scope, method, body),
   };
   const out = await tool.run(args, ctx);
-  return text(cap(out.text), out.isError);
+  const answer = text(cap(out.text), out.isError);
+  if (out.image) answer.content.push({type:"image",mimeType:"image/png",data:out.image});
+  return answer;
 }
 for (const tool of FLOW_TOOLS) {
   server.registerTool(
