@@ -22343,11 +22343,11 @@ ${JOURNEY_DISCLAIMER}`
   {
     name: "sign_in",
     title: "Sign in to RevealWhy",
-    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks request read:job_check, run:tests and write:job_import. Add write:jobs only to save new journeys. Add write:recording for product recording. Participant studies require a separate scoped product key with read:findings, read:job_check and write:studies. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.`,
+    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks request read:job_check, run:tests and write:job_import. Add write:jobs only to save new journeys. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.`,
     scope: "none",
     method: "POST",
     input: {
-      scopes: external_exports.array(external_exports.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs", "read:job_check", "write:job_import", "write:recording"])).max(10).optional().describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted.")
+      scopes: external_exports.array(external_exports.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs", "read:job_check", "write:job_import", "write:recording", "write:studies"])).max(10).optional().describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted.")
     },
     path: () => `/api/free/start`,
     special: "sign_in"
@@ -23623,7 +23623,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.0";
+var VERSION = "2.21.1";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
