@@ -21,6 +21,7 @@
  * Opt-ins: JC_EDIT_EXISTING=<record types> (act mode) · JC_PARENT_TYPES=<parent types> (act mode) · JC_LOOK_ASSISTANT=1 (look mode) · store an account encrypted:
  *   node driver.mjs --store-account ~/.job-check/<role>.account   (typed by the person, in their own terminal)
  */
+import { permitsApiRead } from './read-api.mjs';
 import { meaningMonitor } from './meaning.mjs';
 const reviewMeaning = meaningMonitor();
 import http from 'node:http';
@@ -95,7 +96,8 @@ if (MODE === 'act' && !list(env.JC_ACT_ORIGINS).length) {
   process.exit(2);
 }
 const ACT = new Set(MODE === 'act' ? list(env.JC_ACT_ORIGINS).map(originOf) : []);
-const ORIGINS = new Set([START.origin, ...ACT, ...list(env.JC_ORIGINS).map(originOf)]);
+const readApi = env.JC_PRIVATE_WALK === "1" ? env.JC_READ_API : undefined;
+const ORIGINS = new Set([START.origin, ...(readApi ? [readApi] : []), ...ACT, ...list(env.JC_ORIGINS).map(originOf)]);
 const SIGNIN = new Set(list(env.JC_SIGNIN_ORIGINS).map(originOf));
 /**
  * Known sign-in services, recognised without being listed: the host, and where a host also serves the product's data,
@@ -3722,6 +3724,10 @@ const ROUTE_HANDLER = async (route) => {
   if (env.JC_PRIVATE_WALK === '1') {
     const request = route.request();
     const u = new URL(request.url());
+    if (u.origin === readApi && (!permitsApiRead(u, request.method(), request.resourceType(), request.headers()) || holdsSecret(u.href))) {
+      if (!['GET','HEAD','OPTIONS'].includes(request.method())) refuse(request.method(), u.href, 'The protected browser blocked an API write. This result is incomplete.', true);
+      return route.abort('blockedbyclient');
+    }
     const asset = request.method() === 'GET' && ['script','stylesheet','image','font','media'].includes(request.resourceType()) && privateAssets.has(u.origin);
     if (u.protocol !== 'https:' || (!ORIGINS.has(u.origin) && !SIGNIN.has(u.origin) && !asset))
       return route.abort('blockedbyclient');
@@ -3890,7 +3896,7 @@ const ROUTE_HANDLER = async (route) => {
   // every redirect hop is judged: pages and writes are fetched here without following, and each hop is checked; after our
   // sign-in a GET to a sign-in or switch-like address is fetched here too, so its session change is seen before the page
   // acts on it (any other GET goes on as it is: a stream or a long poll is never held, and the write-time check covers it)
-  if (top || write || (reqHdrs && (kind === 'fetch' || kind === 'xhr') && SWITCH_PATH.test(pathWords(url)))) {
+  if ((readApi && new URL(url).origin === readApi) || top || write || (reqHdrs && (kind === 'fetch' || kind === 'xhr') && SWITCH_PATH.test(pathWords(url)))) {
     // G5 (b): a write's answer may take WRITE_FETCH_MS (300 s by default: an assistant streaming its answer back from a
     // POST). It is still fetched here, never passed through: the browser would follow a pass-through's redirect itself,
     // unjudged (a 307 re-sends the body), so a stream reaches the page whole when it ends
@@ -3898,6 +3904,8 @@ const ROUTE_HANDLER = async (route) => {
     const fetchMs = write ? WRITE_FETCH_MS : 60000;
     try {
       resp = await route.fetch({ maxRedirects: 0, timeout: fetchMs });
+      if (readApi && new URL(url).origin === readApi && resp.status() >= 300 && resp.status() < 400 && resp.status() !== 304)
+        return route.abort('blockedbyclient');
     } catch (e) {
       // G5 (a): our own cut is never silent. The request may have reached the product: a create's place is kept and
       // recorded as unknown, so the cleanup tries it
@@ -4045,7 +4053,7 @@ const SOCKET_HANDLER = (ws) => {
   } catch {
     return ws.close();
   }
-  if (!ORIGINS.has(origin)) return refuse('WS', u, 'a socket off the product: not opened', false), ws.close();
+  if (origin === readApi || !ORIGINS.has(origin)) return refuse('WS', u, 'a socket off the product: not opened', false), ws.close();
   const server = ws.connectToServer();
   // in act mode after our sign-in: only a socket opened in our current session, whose address and messages carry no token
   // our sign-in did not give
