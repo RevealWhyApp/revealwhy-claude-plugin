@@ -21,6 +21,8 @@
  * Opt-ins: JC_EDIT_EXISTING=<record types> (act mode) · JC_PARENT_TYPES=<parent types> (act mode) · JC_LOOK_ASSISTANT=1 (look mode) · store an account encrypted:
  *   node driver.mjs --store-account ~/.job-check/<role>.account   (typed by the person, in their own terminal)
  */
+import { identityReturn } from './identity-return.mjs';
+import { labelIncompleteFrame } from './read-only-frame.mjs';
 import { permitsApiRead } from './read-api.mjs';
 import { meaningMonitor } from './meaning.mjs';
 const reviewMeaning = meaningMonitor();
@@ -96,9 +98,13 @@ if (MODE === 'act' && !list(env.JC_ACT_ORIGINS).length) {
   process.exit(2);
 }
 const ACT = new Set(MODE === 'act' ? list(env.JC_ACT_ORIGINS).map(originOf) : []);
+// Private runner diagnostics must never include page text, URLs, credentials or session identifiers.
+const hosted = env.JC_PRIVATE_WALK === '1';
+const stage = name => { if (hosted) process.send?.(name); };
 const readApi = env.JC_PRIVATE_WALK === "1" ? env.JC_READ_API : undefined;
 const ORIGINS = new Set([START.origin, ...(readApi ? [readApi] : []), ...ACT, ...list(env.JC_ORIGINS).map(originOf)]);
 const SIGNIN = new Set(list(env.JC_SIGNIN_ORIGINS).map(originOf));
+const identity = identityReturn(START.origin, SIGNIN);
 /**
  * Known sign-in services, recognised without being listed: the host, and where a host also serves the product's data,
  * only its sign-in paths (Supabase's /auth/v1, never its database API; never Auth0's management API).
@@ -495,6 +501,7 @@ const pressedLog = []; // { screen, name } of each control the walk pressed
 const measuredScreens = new Set();
 let currentScreen = '';
 const note = (file, o) => fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...o }) + '\n');
+let backgroundWriteBlocked = false;
 let stopped = null; // the stop our guard made during the last action, said back to the helper
 // M4: the key paths (names only, at most 40) of the body a scope rule refused, so the next case is readable
 let SCOPE_KEYS = null; // { url, keys }
@@ -2359,7 +2366,7 @@ function judgeInner({ url, method, body, top, target = '', event = false, forceL
       if (lastWords.some((x) => GET_ACTION_LAST.test(x)) || DESTROY.test(last) || actionValues.some((v) => v.split(' ').some((x) => GET_ACTION_LAST.test(x)) || DESTROY.test(v) || MONEY.test(v) || ACCOUNT_CHANGE.test(v))) return `an address that acts ("${last}"): never opened`;
       // a one-use link (an invitation, a confirmation, a reset or magic link): opening it is the action
       const authPath = /(^| )(callback|authorize|login|log in|signin|sign in|oauth2?|sso|auth|token)( |$)/i.test(words(u.pathname));
-      if (!authPath && [...u.searchParams].some(([k, v]) => /^(token|code|key|otp|sig|signature|hash|confirmation\w*|invite\w*|invitation\w*|reset\w*|magic\w*|ticket|nonce)$/i.test(k) && v.length >= 6)) return 'a one-use link (it would act when opened): never opened';
+      if (!authPath && !(hosted && signingIn && top && method === 'GET' && identity.matches(u)) && [...u.searchParams].some(([k, v]) => /^(token|code|key|otp|sig|signature|hash|confirmation\w*|invite\w*|invitation\w*|reset\w*|magic\w*|ticket|nonce)$/i.test(k) && v.length >= 6)) return 'a one-use link (it would act when opened): never opened';
       // a payment can complete by an address alone (a confirm or success step, a plan in a checkout address)
       if (MONEY.test(words(u.pathname)) && (GET_PAY_LAST.test(last) || (top && u.search.length > 1))) return 'a payment address: never opened';
     }
@@ -3701,7 +3708,7 @@ function networkOptions() {
     throw Error('Use an HTTP(S) proxy without embedded credentials');
   return { proxy: { server: proxy.origin } };
 }
-const browser = IMPORTED ? null : await chromium.launch({ headless: true, ...networkOptions(), ...(env.JC_CHROMIUM ? { executablePath: env.JC_CHROMIUM } : {}), args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+const browser = IMPORTED ? null : await chromium.launch({ headless: true, ...(hosted && !env.JC_CHROMIUM ? { channel: "chromium" } : {}), ...networkOptions(), ...(env.JC_CHROMIUM ? { executablePath: env.JC_CHROMIUM } : {}), args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
 // the visible page area (never the whole screen): a 1366×768 laptop screen (the most common one) leaves 1366×650 by
 // default; JC_VIEWPORT=1440x900 (any WxH page area) chooses another; a phone is an iPhone's 390×664 page area (its 390×844
 // screen); a tablet as before
@@ -3721,13 +3728,35 @@ const answers = []; // what the product's server said to the walk's own writes s
 const ANSWERED = new WeakSet(); // requests whose answer the route handler read itself
 const privateAssets = new Set(list(env.JC_ASSET_ORIGINS));
 const ROUTE_HANDLER = async (route) => {
+  if (!hosted) return guardedRoute(route);
+  try {
+    await guardedRoute(route);
+  } catch {
+    // An exception in a route handler otherwise leaves the navigation pending.
+    stage('nav-error');
+    await route.abort('failed').catch(() => undefined);
+    refuse('request', START.origin, 'The browser could not check a request. Stop this walk.', true);
+  }
+};
+async function guardedRoute(route) {
   if (env.JC_PRIVATE_WALK === '1') {
     const request = route.request();
     const u = new URL(request.url());
     if (u.origin === readApi && (!permitsApiRead(u, request.method(), request.resourceType(), request.headers()) || holdsSecret(u.href))) {
-      if (!['GET','HEAD','OPTIONS'].includes(request.method())) refuse(request.method(), u.href, 'The protected browser blocked an API write. This result is incomplete.', true);
+      if (!['GET','HEAD','OPTIONS'].includes(request.method())) {
+        // Never send the write. A companion request during dashboard bootstrap
+        // is not the visitor's action. Preserve the masked screen with a warning.
+        const bootstrap = request.method() === 'POST' && SESSION.inSignIn &&
+          ['xhr','fetch'].includes(request.resourceType()) && request.frame() === page.mainFrame() &&
+          originOf(page.url()) === START.origin && !holdsSecret(u.href);
+        if (bootstrap) backgroundWriteBlocked = true;
+        refuse(request.method(), u.href, 'The protected browser blocked an API write. This result is incomplete.', !bootstrap);
+      }
       return route.abort('blockedbyclient');
     }
+    if (SESSION.inSignIn && request.isNavigationRequest())
+      stage(u.origin === START.origin ? 'site-request' : 'external-request');
+    if (SESSION.inSignIn && request.isNavigationRequest()) stage(request.method() === 'POST' ? 'nav-post' : 'nav-read');
     const asset = request.method() === 'GET' && ['script','stylesheet','image','font','media'].includes(request.resourceType()) && privateAssets.has(u.origin);
     if (u.protocol !== 'https:' || (!ORIGINS.has(u.origin) && !SIGNIN.has(u.origin) && !asset))
       return route.abort('blockedbyclient');
@@ -3744,6 +3773,7 @@ const ROUTE_HANDLER = async (route) => {
     noFrameYet = req.isNavigationRequest();
   }
   const top = req.isNavigationRequest() && fromPage === page && req.frame() === page.mainFrame();
+  if (hosted && top && method === 'GET') identity.observe(url);
   // pop-ups and new tabs: nothing they ask goes out; a page they open is opened in the walk's own page, after the check
   if ((fromPage && fromPage !== page) || noFrameYet) {
     if (req.isNavigationRequest() && method === 'GET') {
@@ -3901,8 +3931,9 @@ const ROUTE_HANDLER = async (route) => {
     // POST). It is still fetched here, never passed through: the browser would follow a pass-through's redirect itself,
     // unjudged (a 307 re-sends the body), so a stream reaches the page whole when it ends
     let resp;
-    const fetchMs = write ? WRITE_FETCH_MS : 60000;
+    const fetchMs = write ? WRITE_FETCH_MS : hosted ? 14000 : 60000;
     try {
+      if (top && SESSION.inSignIn) stage('nav-fetch');
       resp = await route.fetch({ maxRedirects: 0, timeout: fetchMs });
       if (readApi && new URL(url).origin === readApi && resp.status() >= 300 && resp.status() < 400 && resp.status() !== 304)
         return route.abort('blockedbyclient');
@@ -3920,6 +3951,7 @@ const ROUTE_HANDLER = async (route) => {
       return route.abort('blockedbyclient');
     }
     const s = resp.status();
+    if (top && SESSION.inSignIn) stage('nav-http-' + s);
     // J2: a preview answer's token is masked in every log, like a secret
     try {
       if (realMethod === 'POST' && PREVIEW_STEP.test(cleanSeg(new URL(url).pathname.split('/').filter(Boolean).pop() ?? ''))) {
@@ -3950,8 +3982,11 @@ const ROUTE_HANDLER = async (route) => {
     if (s >= 300 && s < 400 && resp.headers().location) {
       const next = new URL(resp.headers().location, url).toString();
       const keeps = s === 307 || s === 308;
+      if (top && SESSION.inSignIn) stage(originOf(next) === START.origin ? 'nav-back' : 'nav-onward');
+      if (hosted && top && SESSION.inSignIn && !keeps && identity.redirect(url, next)) stage('nav-bound');
       const why2 = judge({ url: next, method: keeps ? method : 'GET', body: keeps ? body : '', top: true });
       if (why2) {
+        if (hosted && top) stage(why2.startsWith('a one-use') ? 'nav-onetime' : 'nav-denied');
         refuse(method, next, `a redirect to ${why2}`, true);
         // the create was sent and answered with a redirect we refuse: its place is kept and it is recorded as "unknown",
         // so the cleanup tries it (the ruling of 7 Dec)
@@ -4020,6 +4055,32 @@ const ROUTE_HANDLER = async (route) => {
         }
       }
     }
+    if (hosted && top && SESSION.inSignIn && s >= 300 && s < 400 && resp.headers().location) {
+      // Playwright routes only the first request of a browser redirect chain.
+      // Issue each approved GET as a new browser navigation so the next hop is
+      // intercepted too. Never relay a POST body, auth header or provider HTML.
+      const next = new URL(resp.headers().location, url);
+      const safe = next.protocol === 'https:' && !next.username && !next.password &&
+        !holdsSecret(next.href) && (next.origin === START.origin || SIGNIN.has(next.origin)) &&
+        ([301,302,303].includes(s) || ([307,308].includes(s) && method === 'GET'));
+      if (!safe || ++SESSION.pending.hops > 10) {
+        refuse(method, START.origin, 'The identity redirect is outside the approved sign-in flow.', true);
+        return route.abort('blockedbyclient');
+      }
+      // route.fetch shares the context cookie jar. Discard redirect headers and
+      // use a no-script, no-referrer document with a single escaped destination.
+      const target = next.href.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+      stage('nav-fulfill');
+      await route.fulfill({
+        status: 200,
+        headers: { 'content-type':'text/html; charset=utf-8', 'cache-control':'no-store',
+          'referrer-policy':'no-referrer', 'content-security-policy':"default-src 'none'; base-uri 'none'; form-action 'none'" },
+        body: '<!doctype html><meta http-equiv="refresh" content="0;url=' + target + '">'
+      });
+      stage('nav-sent');
+      return;
+    }
+    if (hosted && top && identity.matches(new URL(url))) identity.clear();
     return route.fulfill({ response: resp });
   }
   return route.continue();
@@ -4111,21 +4172,27 @@ const INIT_SCRIPT = () => {
     if (t && !seen.includes(t)) seen.push(t);
   };
   new MutationObserver((ms) => {
+    const changed = new Set();
     for (const m of ms) {
-      const nodes = m.type === 'characterData' ? [m.target.parentElement] : [m.target, ...m.addedNodes];
+      const nodes = m.type === 'characterData' ? [m.target.parentElement] : m.addedNodes;
+      if (m.target.nodeType === 1) { const box = m.target.closest(SEL); if (box) changed.add(box); }
       for (const n of nodes) {
         if (!n || n.nodeType !== 1) continue;
         const box = n.closest ? n.closest(SEL) : null;
-        if (box) take(box);
-        if (n.querySelectorAll) for (const x of n.querySelectorAll(SEL)) take(x);
+        if (box) changed.add(box);
+        if (n.querySelectorAll) for (const x of n.querySelectorAll(SEL)) changed.add(x);
       }
     }
+    for (const el of changed) take(el);
   }).observe(document, { subtree: true, childList: true, characterData: true });
 };
 await context.addInitScript(INIT_SCRIPT);
 page = await context.newPage();
 let lastMainNav = Date.now();
 const ON_FRAMENAV = (f) => {
+  if (hosted && SESSION.inSignIn && f === page.mainFrame()) {
+    stage(originOf(f.url()) === START.origin ? 'site-commit' : 'external-commit');
+  }
   if (f === page.mainFrame()) lastMainNav = Date.now();
   if (f === page.mainFrame() && PENDING_IDS.size) confirmPending(f.url());
   if (!signingIn || f !== page.mainFrame()) return;
@@ -4164,7 +4231,7 @@ watchNet(page);
  * most. Off the product, 4 s of quiet ends it (a refused sign-in). */
 async function signinSettled() {
   const home = ACT.size ? ACT : ORIGINS;
-  const until = Date.now() + 15000;
+  const until = Date.now() + (hosted ? 9000 : 15000);
   while (Date.now() < until) {
     let on = false;
     try {
@@ -4398,8 +4465,8 @@ function logAction(a, out, before = null) {
 let lastGood = START.toString(); // the last page the walk stood on
 
 async function settle() {
-  await page.waitForLoadState('domcontentloaded', { timeout: 15000 }).catch(() => undefined);
-  await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
+  await page.waitForLoadState('domcontentloaded', { timeout: hosted ? 5000 : 15000 }).catch(() => undefined);
+  await page.waitForLoadState('networkidle', { timeout: hosted ? 1800 : 5000 }).catch(() => undefined);
   // what a person waits for: the screen stops changing and shows no spinner (up to JC_SETTLE_MS, default 12 s)
   const cap = Date.now() + Math.max(1000, Number(env.JC_SETTLE_MS ?? 12000));
   let last = '';
@@ -4533,7 +4600,9 @@ function measuredSummary() {
 
 let viewScrollY = null; // K7h: where the page was scrolled when the visitor last saw it
 async function view(what) {
+  stage('settle');
   await settle();
+  stage('frame');
   n += 1;
   const shot = path.join(OUT, `${String(n).padStart(3, '0')}.png`);
   // the test account's values are blurred out of every screenshot (password boxes, boxes and text holding them)
@@ -4588,6 +4657,9 @@ async function view(what) {
       .evaluateAll(nodes => nodes.length === 1 ? nodes[0].innerText : '').catch(() => '');
     const signals = reviewMeaning(page.url(), n, text, dialog && !holdsSecret(dialog) ? dialog : '');
     if (signals.length) out.meaning = signals;
+  }
+  if (backgroundWriteBlocked && !stopped) {
+    fs.writeFileSync(shot, await labelIncompleteFrame(browser, fs.readFileSync(shot)));
   }
   pressFailed = null;
   stopped = null;
@@ -5077,7 +5149,7 @@ async function doSignup(a) {
   // the window: while the driver types, no post with the new account may go; after it presses submit, one may
   SU = { address, password, typed: new Set(Object.values(value)), hidden: new Set(held.hidden), action: held.action, state: 'filling' };
   SESSION.inSignIn = true; // the answers' tokens and who they name are noted; every other write is judged (and attributed) as always
-  SESSION.pending = { tokens: [], whos: [], signin: [], refresh: [], grants: [] };
+  SESSION.pending = { tokens: [], whos: [], signin: [], refresh: [], grants: [], hops: 0 };
   PRE_TOKENS = await preTokens();
   stopped = null;
   let rec = null;
@@ -5502,13 +5574,15 @@ async function act(a) {
       signinOrigin = here.origin;
       SESSION.inSignIn = true; // its answers' tokens and who they name are noted, not judged
       SIGNIN_RUNNING = true;
-      SESSION.pending = { tokens: [], whos: [], signin: [], refresh: [], grants: [] };
+      SESSION.pending = { tokens: [], whos: [], signin: [], refresh: [], grants: [], hops: 0 };
+      stage('prepare');
       PRE_TOKENS = await preTokens();
       const beforeCookies = new Set((await context.cookies()).map(c=>c.value));
       const wasActive = SESSION.active;
       SESSION.active = false; // a sign-in starts a fresh session: its marks are taken again when it is done
       let marked = false;
       try {
+        stage('fields');
         const user = page.locator('input[type=email], input[autocomplete=username], input[autocomplete=email], input[name*=user i], input[name*=email i], input[name*=login i], input[id*=user i], input[id*=email i]').filter({ visible: true }).first();
         const pass = page.locator('input[type=password]').filter({ visible: true }).first();
         let last = null;
@@ -5529,12 +5603,33 @@ async function act(a) {
         // a sign-in page may do its own work before it submits (Auth0 Lock, a pre-submit call): wait for the page to move
         // on (up to 5 s) before the sign-in phase ends, so its own submit still counts as the sign-in
         const moved = page.waitForNavigation({ timeout: 5000 }).catch(() => undefined);
+        stage('submit');
         await last.press('Enter', { noWaitAfter: true });
+        stage('navigation');
         await moved;
-        await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
+        await page.waitForLoadState('networkidle', { timeout: hosted ? 1800 : 10000 }).catch(() => undefined);
+        stage('exchange');
         await signinSettled();
         // a stale transaction is refused by the sign-in service: once, start again from the product and sign in again
-        const denied = /[?&#]error=access_denied/.test(page.url()) || /initiated from the wrong place/i.test(await page.evaluate(() => document.body?.innerText ?? '').catch(() => ''));
+        stage('redirect');
+        if (hosted && originOf(page.url()) !== START.origin) {
+          // A pending cross-origin navigation may have destroyed the old execution context.
+          // Wait on a navigation event, never evaluate against the disappearing document.
+          await page.waitForURL(u => u.origin === START.origin, {waitUntil:'commit',timeout:4500}).catch(() => undefined);
+          if (originOf(page.url()) !== START.origin) {
+            stage('external-result');
+            await page.waitForLoadState('domcontentloaded', {timeout:3000}).catch(() => undefined);
+          }
+        }
+        // Only the identity page may need the stale-transaction message check. Do not
+        // synchronously lay out the entire application during the cross-site handover.
+        const denied = /[?&#]error=access_denied/.test(page.url()) ||
+          ((!hosted || originOf(page.url()) !== START.origin) &&
+            await page.getByText(/initiated from the wrong place/i).first().isVisible().catch(() => false));
+        stage('identity');
+        if (denied && hosted) {
+          return { ...(await view('sign-in declined')), signInStatus: 'unverified', refused: 'The identity service declined the sign-in. Stop and review access.' };
+        }
         if (denied) {
           await page.goto(START.toString(), { timeout: 30000 }).catch(() => undefined);
           await settle();
@@ -5573,7 +5668,7 @@ async function act(a) {
               SIGNIN_POST = f2 ? { method: f2.method, url: f2.url, used: false, sent: false } : null;
             }
             await last2.press('Enter');
-            await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => undefined);
+            await page.waitForLoadState('networkidle', { timeout: hosted ? 1800 : 10000 }).catch(() => undefined);
             await signinSettled();
           }
         }
@@ -5581,11 +5676,13 @@ async function act(a) {
         signingIn = false;
         signinOrigin = null;
         // our session: the cookies this sign-in set, and the tokens the page now keeps
+        stage('storage');
         const stores = await page.evaluate(() => [localStorage, sessionStorage].map((st) => Array.from({ length: st.length }, (_, i) => [st.key(i), st.getItem(st.key(i)) ?? '']))).catch(() => []);
         SESSION.inSignIn = false;
         markSession(await context.cookies().catch(() => []), SESSION.pending.tokens, SESSION.pending.whos, stores);
         marked = true;
         // A cookie can be a transaction or CSRF cookie on a rejected login.
+        stage('verify');
         const returned = ORIGINS.has(originOf(page.url()));
         const challenge = await page.locator('input[type=password],input[autocomplete=one-time-code]').filter({visible:true}).count().catch(()=>1);
         const rejected = await page.getByText(/could not read your account|unable to load your account|wrong (email|password)|invalid (email|password|credentials|username)|incorrect (email|password|username)|sign.in failed|account (is )?(locked|blocked)|too many attempts/i).filter({visible:true}).count().catch(()=>1);
@@ -5605,12 +5702,13 @@ async function act(a) {
         // the writes held during the window go now, judged with our session; the screen shows their answer
         SIGNIN_RUNNING = false;
         for (const until = Date.now() + 5000; HELD.size && Date.now() < until; ) await new Promise((r) => setTimeout(r, 100));
-        if (HELD.size === 0) await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
+        if (HELD.size === 0) await page.waitForLoadState('networkidle', { timeout: hosted ? 1800 : 5000 }).catch(() => undefined);
         return { ...(await view('sign in with the test account')), signIn: [...SEEN_SIGNIN], session: { marks: SESSION.marks.size, tokens: SESSION.bearers.size } };
       } finally {
         SIGNIN_RUNNING = false;
         signingIn = false;
         signinOrigin = null;
+        identity.clear();
         if (!cleaning) SIGNIN_POST = null;
         SESSION.inSignIn = false;
         if (!marked) SESSION.active = wasActive; // a sign-in that did not finish leaves the earlier session's rules in force

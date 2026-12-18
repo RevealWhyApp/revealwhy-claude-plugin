@@ -22343,10 +22343,15 @@ ${JOURNEY_DISCLAIMER}`
   {
     name: "sign_in",
     title: "Sign in to RevealWhy",
-    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks request read:job_check, run:tests and write:job_import. Add write:jobs only to save new journeys. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.`,
+    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. Request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.`,
     scope: "none",
     method: "POST",
     input: {
+      site: external_exports.string().url().refine((value) => {
+        if (!URL.canParse(value)) return false;
+        const u = new URL(value);
+        return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash && u.pathname === "/";
+      }).optional().describe("Exact HTTPS origin specified by the owner. Suggests a matching product for review."),
       scopes: external_exports.array(external_exports.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs", "read:job_check", "write:job_import", "write:recording", "write:studies"])).max(10).optional().describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted.")
     },
     path: () => `/api/free/start`,
@@ -23623,7 +23628,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.1";
+var VERSION = "2.21.2";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23832,9 +23837,11 @@ var waitHint = (retryAfter) => {
   return s !== void 0 ? `Try again in ${s < 120 ? `${s} s` : `${Math.ceil(s / 60)} min`}.` : "Try again in a while.";
 };
 var statusTool = (m) => m === "sign_in" ? "sign_in_status" : "start_free_status";
-async function startFree(mode = "free", scopes = []) {
+async function startFree(mode = "free", scopes = [], site) {
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
+      return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
     return text(`A ${pendingClaim.mode === "sign_in" ? "sign-in" : "start"} is already waiting for approval. The person approves at ${pendingClaim.verifyUrl} (code ${pendingClaim.userCode}); then call ${statusTool(pendingClaim.mode)}.`);
   }
   if (API_KEY && KEY_SOURCE === "start_free" && keyRejected) {
@@ -23860,12 +23867,17 @@ async function startFree(mode = "free", scopes = []) {
     return text(`RevealWhy could not start a free project right now (HTTP ${r.status}). Try again in a minute. If it keeps failing, the person can sign up in RevealWhy, create a key under Keys (https://my.revealwhy.com/p/<product id>/keys) and set REVEALWHY_API_KEY.`, true);
   }
   const ttl = Number(r.data.expires_in) || 600;
+  if (site && mode === "sign_in") {
+    const approval = new URL(r.data.verify_url);
+    approval.searchParams.set("site", new URL(site).origin);
+    r.data.verify_url = approval.href;
+  }
   const made = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
   savePending(made);
   if (mode === "sign_in") {
     return text(
-      `Ask the person to open this link, sign in, pick their product and approve: ${made.verifyUrl}
-The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes${scopes.length ? `, and the permissions you asked for can be ticked in the first 5` : ""}.
+      `Ask the person to open this link, sign in, verify the website and choose whether to save results before approving: ${made.verifyUrl}
+The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes${scopes.length ? `, and additional permissions are available for the first 5 minutes` : ""}.
 Then call sign_in_status every few seconds until it says signed in.`
     );
   }
@@ -23916,6 +23928,13 @@ async function startFreeStatus(mode = "free") {
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
+    if (mode === "sign_in") {
+      const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
+      if (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)) {
+        clearPending();
+        return text("The approved website did not match the request. This key was not saved. Stop, revoke the mismatched grant in product Settings and connect the exact site again.", true);
+      }
+    }
     const replaced = mode === "sign_in" && !!API_KEY && KEY_SOURCE === "start_free" && !keyRejected;
     API_KEY = r.data.api_key;
     KEY_SOURCE = "start_free";
@@ -23928,7 +23947,7 @@ async function startFreeStatus(mode = "free") {
       const can = Array.isArray(r.data.scopes) ? plainScopes(r.data.scopes) : "read results";
       const name = typeof r.data.project_name === "string" && r.data.project_name ? r.data.project_name : r.data.project_id;
       return text(
-        `Signed in to ${untrusted(name)}. I can ${can}. The owner can take this back any time in RevealWhy, in the product's Settings where its keys are listed. ${kept ? "The key is saved on this computer for the next session." : "The key could not be saved, so it lasts for this session only."}${replaced ? " The key this session had before still works until the owner removes it there." : ""}`
+        `Signed in to ${untrusted(name)}. I can ${can}. ${r.data.project_site ? "Website " + untrusted(r.data.project_site) + ". " : ""}${Array.isArray(r.data.scopes) && !r.data.scopes.includes("write:job_import") ? "Saving journey results is off. " : ""}The owner can take this back any time in RevealWhy, in the product's Settings where its keys are listed. ${kept ? "The key is saved on this computer for the next session." : "The key could not be saved, so it lasts for this session only."}${replaced ? " The key this session had before still works until the owner removes it there." : ""}`
       );
     }
     const scopes = Array.isArray(r.data.scopes) ? r.data.scopes.join(", ") : "";
@@ -24038,7 +24057,7 @@ async function connectionStatus(projectId, only) {
 async function runTool(def, args) {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : []);
+  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
