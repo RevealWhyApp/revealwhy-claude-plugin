@@ -9,6 +9,8 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 
 If MCP already found saved journeys, do not request another key for the CLI, screenshots or upload. In a private folder run `node <this folder>/connect.mjs reuse --run-site <approved HTTPS origin>`. Confirm the product ID and catalog before continuing, especially when two products share a site. For older grants, null means unknown. Never infer missing permission from null. Use the approved host as --product if the older grant lacks a name. Never read or print credential files. Site-wide recording is a separate permission and is not required for screenshots.
 
+Check sign_in_status first. Running saved journeys and saving results do not require editing the catalog. Only request write:jobs when the owner wants to save a new or edited journey. Explain the missing permission alone. Never tell someone to tick every box or present a multiple-choice approval survey. Use change_access only for a requested switch or confirmed missing access.
+
 For every sign-in request, show the complete clickable approval URL and matching code in your very next visible chat message. Stop there. Never wait in the background before showing the link. After the owner replies, finish the original request.
 
 ## Start with a situation

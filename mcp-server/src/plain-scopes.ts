@@ -18,11 +18,11 @@ export const PLAIN_SCOPES: Record<string, string> = {
   "write:profiles": "write test visitors' profiles",
   "write:issues": "change problems' status",
   // JOB-IMPORT: the job-check plugin's three boxes
-  "write:job_import": "save job-check runs",
+  "write:job_import": "save check results and screenshots",
   "read:job_check": "read job checks",
   "read:attention": "use attention on screens",
   // JOURNEYS (0245)
-  "write:jobs": "change the list of jobs",
+  "write:jobs": "add and edit saved journeys",
   "write:runs": "ask for checks of jobs",
 };
 

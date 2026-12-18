@@ -911,6 +911,7 @@ export const TOOLS: ToolDef[] = [
     scope: "none",
     method: "POST",
     input: {
+      change_access: z.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: z.string().url().refine(value => {
         if (!URL.canParse(value)) return false; const u = new URL(value);
         return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash && u.pathname === '/';

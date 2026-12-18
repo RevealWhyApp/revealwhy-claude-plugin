@@ -7197,6 +7197,8 @@ var require_dist = __commonJS({
 });
 
 // src/index.ts
+import { spawn } from "node:child_process";
+import { randomUUID as randomUUID2 } from "node:crypto";
 import * as http from "node:http";
 
 // node_modules/zod/v3/external.js
@@ -22347,6 +22349,7 @@ ${JOURNEY_DISCLAIMER}`
     scope: "none",
     method: "POST",
     input: {
+      change_access: external_exports.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: external_exports.string().url().refine((value) => {
         if (!URL.canParse(value)) return false;
         const u = new URL(value);
@@ -23611,11 +23614,11 @@ var PLAIN_SCOPES = {
   "write:profiles": "write test visitors' profiles",
   "write:issues": "change problems' status",
   // JOB-IMPORT: the job-check plugin's three boxes
-  "write:job_import": "save job-check runs",
+  "write:job_import": "save check results and screenshots",
   "read:job_check": "read job checks",
   "read:attention": "use attention on screens",
   // JOURNEYS (0245)
-  "write:jobs": "change the list of jobs",
+  "write:jobs": "add and edit saved journeys",
   "write:runs": "ask for checks of jobs"
 };
 function plainScopes(scopes) {
@@ -23628,7 +23631,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.3";
+var VERSION = "2.21.4";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23842,9 +23845,75 @@ function approvalMessage(p2) {
 
 Match code **${p2.userCode}**. Check the product and permissions. ${p2.mode === "sign_in" ? "Extra permissions are available for the first 5 minutes." : "Free plan, one project, no card."}
 
-Show this clickable link and code to the user NOW in the chat. End your turn. Only after the user replies, call ${statusTool(p2.mode)}. Do not start a second request.`;
+Show this clickable link and code in chat as a fallback. Do not create a questionnaire or ask the user to tick all boxes. End your turn. Only after the user replies, call ${statusTool(p2.mode)}. Do not start a second request.`;
 }
-async function startFree(mode = "free", scopes = [], site) {
+async function presentApproval(p2) {
+  const fallback = () => text(approvalMessage(p2));
+  const url = new URL(p2.verifyUrl);
+  if (url.origin !== "https://my.revealwhy.com" || url.pathname !== "/app/start" || url.username || url.password || url.hash || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(p2.userCode) || url.searchParams.get("code") !== p2.userCode || url.searchParams.getAll("code").length !== 1 || [...url.searchParams.keys()].some((k) => k !== "site" && k !== "code") || env("OPEN_BROWSER") === "0") return fallback();
+  if (server.server.getClientCapabilities()?.elicitation?.url) {
+    try {
+      const result = await server.server.elicitInput({
+        mode: "url",
+        url: url.href,
+        elicitationId: randomUUID2(),
+        message: "Open RevealWhy to review the product and permissions. Match code " + p2.userCode + "."
+      }, { timeout: 45e3 });
+      if (result.action !== "accept") {
+        if (pendingClaim === p2) clearPending();
+        return text("Authorization canceled. No access was granted by this action. Do not retry without a request.");
+      }
+      return fallback();
+    } catch {
+      return fallback();
+    }
+  }
+  const e = process.env;
+  if (API_URL !== "https://beta.revealwhy.com" || e.CI || e.SSH_CONNECTION || e.SSH_TTY || e.CLAUDE_CODE_REMOTE || e.CODEX_CLOUD) return fallback();
+  const opener = process.platform === "darwin" ? "/usr/bin/open" : process.platform === "linux" && (e.DISPLAY || e.WAYLAND_DISPLAY) ? "/usr/bin/xdg-open" : process.platform === "win32" ? "C:\\Windows\\System32\\rundll32.exe" : void 0;
+  if (opener && existsSync(opener)) {
+    try {
+      const browserEnv = {};
+      for (const k of [
+        "HOME",
+        "USER",
+        "LANG",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XAUTHORITY",
+        "XDG_RUNTIME_DIR",
+        "XDG_CURRENT_DESKTOP",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "SystemRoot",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP"
+      ])
+        if (e[k]) browserEnv[k] = e[k];
+      if (process.platform !== "win32") browserEnv.PATH = "/usr/bin:/bin";
+      const child = spawn(
+        opener,
+        process.platform === "win32" ? ["url.dll,FileProtocolHandler", url.href] : [url.href],
+        { stdio: "ignore", shell: false, windowsHide: true, cwd: homedir(), env: browserEnv }
+      );
+      child.on("error", () => {
+      }).unref();
+    } catch {
+    }
+  }
+  return fallback();
+}
+function currentAccess(requested = []) {
+  const g = savedCredentials();
+  if (g.api_key === API_KEY && g.expires_at && Date.parse(g.expires_at) <= Date.now()) return "Access expired. Sign in again for this product.";
+  const base = "RevealWhy is connected in this session" + (DEFAULT_PROJECT_ID ? " (project " + DEFAULT_PROJECT_ID + ")" : "") + ". ";
+  if (!API_KEY || g.api_key !== API_KEY || g.project_id !== DEFAULT_PROJECT_ID || !Array.isArray(g.scopes))
+    return base + "The saved permission list is unavailable. Do not assume missing access or ask to approve everything. Check the requested operation first.";
+  const missing = requested.filter((x) => !g.scopes.includes(x));
+  return base + (g.project_name ? untrusted(g.project_name) + " " : "") + (g.project_site ? untrusted(g.project_site) + ". " : "") + "Saved permissions allow me to " + plainScopes(g.scopes) + ". " + (missing.length ? "Additional access needed to " + plainScopes(missing) + ". Explain only this difference. To change access use sign_in with change_access and the permissions needed for the task. This replaces the local connection. Never ask to tick every box." : "Use this connection. Do not request another key for the same task.");
+}
+async function startFree(mode = "free", scopes = [], site, changeAccess = false) {
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
@@ -23858,6 +23927,14 @@ async function startFree(mode = "free", scopes = [], site) {
   }
   if (API_KEY && (mode === "free" || KEY_SOURCE === "env")) {
     return text(`RevealWhy is already connected in this session${DEFAULT_PROJECT_ID ? ` (project ${DEFAULT_PROJECT_ID})` : ""}. Use the other tools directly; get_tracking_snippet gives the code for the site.`);
+  }
+  if (API_KEY && mode === "sign_in" && !changeAccess) {
+    const g = savedCredentials();
+    if (!(g.api_key === API_KEY && g.expires_at && Date.parse(g.expires_at) <= Date.now())) {
+      if (site && (!g.project_site || !URL.canParse(g.project_site) || new URL(g.project_site).origin !== new URL(site).origin))
+        return text("The existing connection does not confirm this website. Check sign_in_status. Only switch products with change_access after the owner requests it.", true);
+      return text(currentAccess(scopes));
+    }
   }
   let r;
   try {
@@ -23881,7 +23958,7 @@ async function startFree(mode = "free", scopes = [], site) {
   }
   const made = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
   savePending(made);
-  return text(approvalMessage(made));
+  return presentApproval(made);
 }
 function saveCredentials(apiKey, projectId, via, grant) {
   try {
@@ -23911,7 +23988,7 @@ async function startFreeStatus(mode = "free") {
   loadPending();
   if (!pendingClaim || pendingClaim.mode !== mode) {
     if (pendingClaim) return text(`What is waiting is a ${pendingClaim.mode === "sign_in" ? "sign-in" : "free start"}: call ${statusTool(pendingClaim.mode)}.`, true);
-    return API_KEY ? text(`RevealWhy is connected in this session${DEFAULT_PROJECT_ID ? ` (project ${DEFAULT_PROJECT_ID})` : ""}. Nothing is waiting.`) : text(`Nothing is waiting for approval: call ${startTool} first.`, true);
+    return API_KEY ? text(keyRejected ? "This connection was rejected. Sign in again." : currentAccess() + " Nothing is waiting.") : text(`Nothing is waiting for approval: call ${startTool} first.`, true);
   }
   if (Date.now() > pendingClaim.expiresAt) {
     clearPending();
@@ -24058,7 +24135,7 @@ async function connectionStatus(projectId, only) {
 async function runTool(def, args) {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0);
+  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
