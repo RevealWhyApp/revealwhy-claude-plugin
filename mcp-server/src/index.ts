@@ -21,7 +21,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.21.2";
+export const VERSION = "2.21.3";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -241,8 +241,8 @@ const server = new McpServer(
       "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, start_ownership_proof, check_ownership, allow_on_own_address, list_kinds, add_kind, describe_kind, write_kind_profile, read_kind_profile, list_test_goals, add_test_goal, draft_goal_steps, confirm_test_goal, make_tester, add_test_account, set_sign_in_service), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
       "Rules: read plan_test's estimate and show it to the person before start_test; never describe a test visitor as a real visitor (they are simulated); a result with only counts stays counts; could not tell is never a pass; not checked is never a pass. " +
       "You cannot turn on a live-site switch or a test-payment tick, or give a password: those are the owner's, in the app. With the confirm permission the owner ticked, you also confirm a goal's steps (confirm_test_goal), mark a profile read (read_kind_profile) and allow test visitors to do everything on the site's own address (allow_on_own_address): each only exactly what you read (its hash, its warning), and the owner sees each as done by you and can undo it. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
-      "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), then sign_in_status until they approve. " +
-      "With no account, call start_free (a free project, no card), give the person the link, then call start_free_status until they approve; " +
+      "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), show the clickable link in chat and wait for a reply before sign_in_status. " +
+      "With no account, call start_free (a free project, no card), show the clickable link and code in chat and wait for a reply before start_free_status; " +
       "after that, get_tracking_snippet gives the code to add to the site. " +
       "\"Connect my Notion\" or \"connect GitHub\": call connect_notion or connect_github, give the person the one link, then connection_status. " +
       "Never ask the person for a key, token or password, and never paste one into the chat: every connection is approved in the browser.",
@@ -326,13 +326,21 @@ const waitHint = (retryAfter: string | null) => {
 
 const statusTool = (m: Mode) => (m === "sign_in" ? "sign_in_status" : "start_free_status");
 
+function approvalMessage(p: Pending) {
+  return `[Open RevealWhy to approve access](${p.verifyUrl})
+
+Match code **${p.userCode}**. Check the product and permissions. ${p.mode === "sign_in" ? "Extra permissions are available for the first 5 minutes." : "Free plan, one project, no card."}
+
+Show this clickable link and code to the user NOW in the chat. End your turn. Only after the user replies, call ${statusTool(p.mode)}. Do not start a second request.`;
+}
+
 async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string): Promise<ToolResult> {
   // A start already waiting: the same link again, rather than a second start (5 an hour per network).
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
       return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
-    return text(`A ${pendingClaim.mode === "sign_in" ? "sign-in" : "start"} is already waiting for approval. The person approves at ${pendingClaim.verifyUrl} (code ${pendingClaim.userCode}); then call ${statusTool(pendingClaim.mode)}.`);
+    return text(approvalMessage(pendingClaim));
   }
   // A start_free key the API has since refused may be replaced; a configured key never is.
   if (API_KEY && KEY_SOURCE === "start_free" && keyRejected) {
@@ -367,22 +375,10 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
   }
   const made: Pending = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
   savePending(made);
-  if (mode === "sign_in") {
-    return text(
-      `Ask the person to open this link, sign in, verify the website and choose whether to save results before approving: ${made.verifyUrl}\n` +
-        `The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes` +
-        `${scopes.length ? `, and additional permissions are available for the first 5 minutes` : ""}.\n` +
-        `Then call sign_in_status every few seconds until it says signed in.`,
-    );
-  }
-  return text(
-    `Ask the person to open this link, sign up or sign in, and approve: ${made.verifyUrl}\n` +
-      `The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes.\n` +
-      `Then call start_free_status every few seconds until it says connected. Free plan: one project, no card.`,
-  );
+  return text(approvalMessage(made));
 }
 
-function saveCredentials(apiKey: string, projectId: string, via: Mode): boolean {
+function saveCredentials(apiKey: string, projectId: string, via: Mode, grant: { project_name?: string; project_site?: string; scopes?: string[]; expires_at?: string }): boolean {
   try {
     // `mode` applies only when a file or directory is CREATED: an existing 0644 file or 0755 directory would keep its
     // permissions. So write a fresh 0600 temp file, chmod both, and rename it into place (atomic on one filesystem).
@@ -390,7 +386,9 @@ function saveCredentials(apiKey: string, projectId: string, via: Mode): boolean 
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { chmodSync(dir, 0o700); } catch { /* a shared parent we do not own: the file itself is still 0600 */ }
     const tmp = `${CREDENTIALS_FILE}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ api_key: apiKey, project_id: projectId, api_url: API_URL, via: via === "sign_in" ? "sign_in" : "start_free" }, null, 2), { mode: 0o600, flag: "w" });
+    writeFileSync(tmp, JSON.stringify({ api_key: apiKey, project_id: projectId, api_url: API_URL, ...(via === "sign_in" ? {
+      project_name:grant.project_name,project_site:grant.project_site,scopes:grant.scopes,expires_at:grant.expires_at
+    } : {}), via: via === "sign_in" ? "sign_in" : "start_free" }, null, 2), { mode: 0o600, flag: "w" });
     chmodSync(tmp, 0o600);
     renameSync(tmp, CREDENTIALS_FILE);
     return true;
@@ -424,7 +422,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     return unreachable();
   }
   if (r.status === 202) {
-    return text(`Not approved yet. The person approves at ${pendingClaim.verifyUrl} (code ${pendingClaim.userCode}). Check again in a few seconds.`);
+    return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
@@ -443,13 +441,13 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     keyRejected = false;
     DEFAULT_PROJECT_ID = r.data.project_id;
     clearPending();
-    const kept = saveCredentials(r.data.api_key, r.data.project_id, mode);
+    const kept = saveCredentials(r.data.api_key, r.data.project_id, mode, r.data);
     if (mode === "sign_in") {
       const can = Array.isArray(r.data.scopes) ? plainScopes(r.data.scopes) : "read results";
       const name = typeof r.data.project_name === "string" && r.data.project_name ? r.data.project_name : r.data.project_id;
       return text(
         `Signed in to ${untrusted(name)}. I can ${can}. ${r.data.project_site ? "Website " + untrusted(r.data.project_site) + ". " : ""}${Array.isArray(r.data.scopes) && !r.data.scopes.includes("write:job_import") ? "Saving journey results is off. " : ""}The owner can take this back any time in RevealWhy, in the product's Settings where its keys are listed. ` +
-          `${kept ? "The key is saved on this computer for the next session." : "The key could not be saved, so it lasts for this session only."}` +
+          `${kept ? "This approval also works for the journey CLI. Use connect.mjs reuse --run-site with the approved website. Do not start a second login for screenshots or upload." : "The key could not be saved, so it lasts for this session only."}` +
           `${replaced ? " The key this session had before still works until the owner removes it there." : ""}`,
       );
     }

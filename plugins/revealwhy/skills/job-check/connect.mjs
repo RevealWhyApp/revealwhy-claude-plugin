@@ -122,11 +122,11 @@ function checkHost(h) {
   if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) fail('RevealWhy is reached over https only');
   return u.origin;
 }
-async function call(host, method, p, { token, json, body, type } = {}) {
+async function call(host, method, p, { token, json, body, type, apiKeyHeader } = {}) {
   const r = await fetch(new URL(p, host), {
     method,
     redirect: 'error', // a key never follows a redirect elsewhere
-    headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(json !== undefined ? { 'content-type': 'application/json' } : type ? { 'content-type': type } : {}) },
+    headers: { ...(token && apiKeyHeader ? { 'x-api-key':token } : token ? { authorization: `Bearer ${token}` } : {}), ...(json !== undefined ? { 'content-type': 'application/json' } : type ? { 'content-type': type } : {}) },
     body: json !== undefined ? JSON.stringify(json) : body,
   }).catch(() => null);
   if (!r) return { status: 0, data: {error:'Cannot reach RevealWhy. Check your network and proxy settings before retrying.'} };
@@ -599,12 +599,29 @@ export function manifestOf(run, { release, replays, recordings = false } = {}) {
 
 const cmd = args[0];
 const link = () => readJson(linkFile());
+// Reference the existing sign-in, never copy its secret into a project or a second key store.
+function mcpGrant() {
+  const grant = readJson(process.env.REVEALWHY_CREDENTIALS_FILE || path.join(os.homedir(),'.config','revealwhy','credentials.json'));
+  if (grant?.api_url !== DEFAULT_HOST || grant.via !== 'sign_in' || !grant.api_key ||
+      !grant.project_id || !safeId(grant.project_id) || (grant.expires_at && Date.parse(grant.expires_at)<=Date.now())) return null;
+  return grant;
+}
+function linkedKey(id) {
+  const l = link();
+  if (l?.source !== 'mcp') return readJson(keyFile(id));
+  const g = mcpGrant();
+  if (!g || l.host !== DEFAULT_HOST || l.productId !== id || g.project_id !== id ||
+      (g.project_site && new URL(g.project_site).origin !== l.site)) return null;
+  return {key:g.api_key,host:DEFAULT_HOST,site:l.site,productName:g.project_name || l.productName,
+    expiresAt:g.expires_at ?? null,scopes:g.scopes ?? null};
+}
+
 
 // A read-only trigger for a locally reviewed multi-role adapter. Never return credentials.
 export async function readRecheckImport({product,importId}, expectedVersion) {
   const local=link();
   if (!safeId(product)||!safeId(importId)||local?.productId!==product) throw Error('Wrong product or import');
-  const stored=readJson(keyFile(product));
+  const stored=linkedKey(product);
   if(!stored?.key||checkHost(stored.host)!==DEFAULT_HOST||checkHost(local.host)!==DEFAULT_HOST)
     throw Error('Connect this product first');
   const base='/api/projects/'+product;
@@ -617,16 +634,38 @@ export async function readRecheckImport({product,importId}, expectedVersion) {
 
 if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(process.argv[1]) !== fileURLToPath(import.meta.url)) {
   // Library import, no CLI side effects.
+} else if (cmd === 'reuse') {
+  const g=mcpGrant();
+  if (!g) fail('No current RevealWhy MCP sign-in found in this profile. Check the original session before requesting access.');
+  const id=g.project_id, host=DEFAULT_HOST, current=link();
+  if ((current && (current.productId!==id || current.host!==host)) || (one('--project') && one('--project')!==id))
+    fail('Different product. Use the approved project and a separate private folder.');
+  const target=one('--run-site');
+  if (!URL.canParse(target) || new URL(target).protocol!=='https:') fail('Provide the approved HTTPS website with --run-site.');
+  const site=new URL(target).origin;
+  // Older MCP releases saved the project ID but not its website or permissions.
+  let verified=g.project_site;
+  if (!verified) {
+    const info=await call(host,'GET','/api/projects/'+id+'/tracking-snippet',{token:g.api_key,apiKeyHeader:true});
+    if (info.status===200 && info.data?.projectId===id) verified=info.data.website;
+  }
+  if (!URL.canParse(verified) || new URL(verified).origin!==site) fail('Cannot confirm the approved website. Stop and check the product.');
+  const list=await call(host,'GET','/api/projects/'+id+'/jobs',{token:g.api_key});
+  if (list.status!==200 || !Array.isArray(list.data?.jobs)) fail('Cannot read the approved catalog. Check network and read access before reconnecting.');
+  const productName=g.project_name || new URL(site).hostname;
+  fs.mkdirSync(path.dirname(linkFile()),{recursive:true,mode:0o700});
+  fs.writeFileSync(linkFile(),JSON.stringify({host,productId:id,productName,site,source:'mcp'}),{mode:0o600});
+  out({ok:true,connected:true,productId:id,productName,journeys:list.data.jobs.length,...accessInfo(linkedKey(id))});
 } else if (cmd === 'journeys') {
   const {connected}=await import('./connected.mjs');
-  try {out(await connected({call,one,keyFile,link,repoDir,readJson,safeId}));}
+  try {out(await connected({call,one,keyFile,link,repoDir,readJson,safeId,linkedKey}));}
   catch(e){fail(e.message);}
 } else if (cmd === 'watch') {
   const l = link();
   const product=one('--product'), finding=one('--finding'), id=one('--import');
   if(!safeId(product) || product!==l?.productId || !safeId(id) || !safeId(finding) || !one('--spec'))
     fail('watch needs this folder’s --product, --import, --finding and --spec path to a local .watch.json');
-  const stored=readJson(keyFile(product));
+  const stored=linkedKey(product);
   if(!stored?.key || checkHost(stored.host)!==checkHost(l.host)) fail('Connect this product on this machine first.');
   const {watch}=await import('./watch.mjs');
   try {
@@ -648,7 +687,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
   const sub = args[1];
   const l = readJson(linkFile(), null);
   if (!l?.productId) fail('this repository is not connected: run "connect.mjs start" first');
-  const stored = readJson(keyFile(l.productId), null);
+  const stored = linkedKey(l.productId);
   if (!stored?.key) fail('no key on this machine for this product: connect again');
   const base = `/api/projects/${l.productId}`;
   const jobsFile = () => path.join(repoDir(), '.job-check', 'jobs.json');
@@ -713,13 +752,16 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
 } else if (cmd === 'status') {
   const l = link();
   const id = l?.productId;
-  const stored = id && safeId(id) ? readJson(keyFile(id)) : null;
+  const stored = id && safeId(id) ? linkedKey(id) : null;
   const access = accessInfo(stored?.host === l?.host ? stored : null);
   out({ ok: true, connected: !!stored?.key && stored.host === l?.host && !access.expired, linked: !!l,
+    ...(!stored && mcpGrant() ? { mcpAvailable:true, next:'Use connect.mjs reuse --run-site <approved HTTPS origin> in a private folder before starting a new sign-in.' } : {}),
     productName:l?.productName, ...access, keyOnThisMachine: !!stored?.key,
     lastImport: readJson(importsFile(), {})?.[id]?.at(-1)?.importId ?? null });
 } else if (cmd === 'start') {
   const host = checkHost(one('--host') ?? link()?.host ?? (process.env.REVEALWHY_HOST || DEFAULT_HOST));
+  if (host===DEFAULT_HOST && has('--journeys') && mcpGrant() && !has('--reconnect'))
+    fail('MCP is already signed in. Use connect.mjs reuse --run-site <approved HTTPS origin>. Only use --reconnect to explicitly switch or replace access.');
   const r = await call(host, 'POST', '/api/free/start', { json: { client: 'job-check', mode: 'sign_in', scopes: has('--journeys') ? ['read:job_check','run:tests','write:job_import'] : SCOPES } });
   if (r.status === 429 && Number.isSafeInteger(r.retryAfter) && r.retryAfter > 0) {
     fail(`Too many sign-in requests. Try again in ${r.retryAfter} seconds. Keep your existing product.`, { retryAfterSeconds: r.retryAfter });
@@ -734,7 +776,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     /* no site to offer */
   }
   writeSecret(PENDING(), JSON.stringify({ host, requestedSite, journeys: has('--journeys'), claim: r.data.claim_code, interval: r.data.interval ?? 3, expiresAt: Date.now() + (r.data.expires_in ?? 600) * 1000 }));
-  out({ ok: true, userCode: r.data.user_code, verifyUrl: url, say: `Open ${url} in your browser, sign in, enter ${r.data.user_code}, check the website and choose access within 5 minutes. Then tell me.` });
+  out({ say: `[Open RevealWhy to approve access](${url}) — match code **${r.data.user_code}**. Show this link and code in chat now. Wait for the user before calling finish.`, ok:true, userCode:r.data.user_code, verifyUrl:url });
 } else if (cmd === 'finish') {
   const p = readJson(PENDING());
   if (!p) fail('no sign-in started: run "connect.mjs start" first');
@@ -801,12 +843,16 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
 } else if (cmd === 'preview' || cmd === 'upload') {
   const run = path.resolve(one('--run') ?? '');
   const l = link();
-  const stored = l && safeId(l.productId) ? readJson(keyFile(l.productId)) : null;
+  const stored = l && safeId(l.productId) ? linkedKey(l.productId) : null;
   const offline = !stored?.key;
   if (offline && cmd !== 'preview') fail('Connect this product first and preview again before uploading.');
   if (!offline && checkHost(stored.host) !== checkHost(l.host)) fail('The key and product are on different RevealWhy hosts.');
   const m = manifestOf(run, { release: one('--release'), replays: one('--replays'), recordings: has('--recordings') });
   if (m.error) fail(m.error);
+  if (l?.source==='mcp' && !offline && new URL(m.manifest.result.site).origin!==stored.site)
+    fail('The result website does not match the MCP connection.');
+  if (cmd==='upload' && Array.isArray(stored?.scopes) && !stored.scopes.includes('write:job_import'))
+    fail('Saving was not granted. Keep the results locally and ask the owner before requesting more access.');
   // A folder configured for one staging site must never forward another site's screenshots.
   const { readProduct } = await import('./product.mjs');
   const profile = readProduct(repoDir());
