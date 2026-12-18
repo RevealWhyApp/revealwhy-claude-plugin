@@ -884,7 +884,7 @@ export const TOOLS: ToolDef[] = [
     name: "start_free",
     title: "Start RevealWhy free",
     description:
-      "Use when RevealWhy is not connected yet (no API key). Starts a free RevealWhy project from this conversation, no card: returns a link for the person to sign up or sign in and approve, and a short code they compare with the page. Then call start_free_status until it says connected. Nothing is created until the person approves; the key this session then receives works only for their free project.",
+      "Use when RevealWhy is not connected yet (no API key). Starts a free RevealWhy project from this conversation, no card: returns a link for the person to sign up or sign in and approve, and a short code they compare with the page. Show the clickable link and code immediately in chat. Wait for a user reply before start_free_status. Nothing is created until the person approves; the key this session then receives works only for their free project.",
     scope: "none",
     method: "POST",
     input: {},
@@ -895,7 +895,7 @@ export const TOOLS: ToolDef[] = [
     name: "start_free_status",
     title: "Finish starting free",
     description:
-      "After start_free: checks whether the person approved. Call it every few seconds while it says not approved yet. Once approved, this session is connected to their free project and the other tools work at once (the key is also saved for the next session); next, call get_tracking_snippet to add RevealWhy to the site.",
+      "After start_free: checks whether the person approved. If approval is pending, show the link and code in chat and wait for the user. Once approved, this session is connected to their free project and the other tools work at once (the key is also saved for the next session); next, call get_tracking_snippet to add RevealWhy to the site.",
     scope: "none",
     method: "POST",
     input: {},
@@ -907,7 +907,7 @@ export const TOOLS: ToolDef[] = [
     name: "sign_in",
     title: "Sign in to RevealWhy",
     description:
-      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. Request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
+      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. Request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Immediately show the full clickable link and matching code in your reply. Stop and wait for the user before calling sign_in_status. No key ever passes through the chat.",
     scope: "none",
     method: "POST",
     input: {
@@ -928,7 +928,7 @@ export const TOOLS: ToolDef[] = [
     name: "sign_in_status",
     title: "Finish signing in",
     description:
-      "After sign_in: checks whether the person approved. Call it every few seconds while it says not approved yet. Once approved, this session is signed in to the product they picked (the key is saved on this computer for the next session, never shown).",
+      "After sign_in: checks whether the person approved. If approval is pending, show the link and code in chat and wait for the user. Once approved, this session is signed in to the product they picked (the key is saved on this computer for the next session, never shown).",
     scope: "none",
     method: "POST",
     input: {},

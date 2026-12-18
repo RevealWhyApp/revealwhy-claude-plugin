@@ -21,10 +21,10 @@ export function schedule(data) {
   return { ...list, jobs };
 }
 
-export async function connected({ call, one, keyFile, link, repoDir, readJson, safeId }) {
+export async function connected({ call, one, keyFile, link, repoDir, readJson, safeId, linkedKey }) {
   const local = link();
   if (!local?.productId || !safeId(local.productId)) throw Error('Connect this folder to RevealWhy first.');
-  const stored = readJson(keyFile(local.productId), null);
+  const stored = linkedKey ? linkedKey(local.productId) : readJson(keyFile(local.productId), null);
   if (!stored?.key || stored.host !== local.host || !stored.site) throw Error('Reconnect this product with a verified website.');
   const host = new URL(stored.host);
   if (host.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(host.hostname)) throw Error('Invalid connection.');
