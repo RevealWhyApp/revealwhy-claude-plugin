@@ -30,8 +30,9 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
   if (host.protocol !== 'https:' && !['localhost', '127.0.0.1'].includes(host.hostname)) throw Error('Invalid connection.');
   const site = new URL(stored.site);
   const name = stored.productName;
-  const canRun = !stored.scopes || stored.scopes.includes('run:tests');
-  if (one('--session') && !canRun)
+  if (stored.expiresAt && Date.parse(stored.expiresAt) <= Date.now()) throw Error('Access expired. Reconnect this product.');
+  const canRun = stored.scopes?.includes('run:tests') ?? null;
+  if (one('--session') && canRun === false)
     throw Error('Reconnect with Read checks and Run tests permissions.');
   const product = one('--product')?.toLowerCase().trim();
   if (
@@ -68,7 +69,7 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
     fs.writeFileSync(path.join(run, 'plan.json'), JSON.stringify({ productId: local.productId, version, walks }), {
       mode: 0o600,
     });
-    return { ok: true, product: name, site: site.origin, version, journeys: list.jobs.length, canRun, walks, batch, run };
+    return { ok: true, product: name, site: site.origin, version, journeys: list.jobs.length, canRun, canSave: stored.scopes?.includes("write:job_import") ?? null, walks, batch, run };
   }
   if (!/^[a-f0-9-]{36}$/.test(mode)) throw Error('Invalid walk session.');
   const version = Number(one('--version')),
@@ -80,12 +81,11 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
   if (!/^[a-f0-9-]{36}$/.test(batch ?? '')) throw Error('Use the batch from the journey plan.');
   const run = path.join(dir, 'runs', batch);
   const plan = readJson(path.join(run, 'plan.json'));
-  if (
-    plan?.productId !== local.productId ||
-    plan.version !== version ||
-    !plan.walks.some((w) => w.session === mode && w.id === id && w.device === device)
-  )
-    throw Error('Wrong walk or product. Refresh journeys.');
+  if (!plan) throw Error('Batch not found. Use the same working folder and batch as the original plan.');
+  if (plan.productId !== local.productId || plan.version !== version) throw Error('This batch belongs to another product or list version.');
+  const walk = plan.walks.find(w=>w.session===mode);
+  if (!walk) throw Error('Session ID is not in this batch. Use the session and batch together from the same plan.json. Listing journeys creates a new batch.');
+  if (walk.id !== id || walk.device !== device) throw Error('Wrong walk or device for this session. Check the original plan.json.');
   const step = JSON.parse(one('--step') || '{}');
   const r = await call(host.origin, 'POST', base + '/walk', {
     token: stored.key,

@@ -85,6 +85,15 @@ const KEYS = () => path.join(HOME(), 'keys');
 const keyFile = (id) => path.join(KEYS(), `${id}.key`);
 const PENDING = () => path.join(HOME(), 'pending-sign-in.json'); // holds the claim code: owner only, never printed
 const repoDir = () => path.resolve(one('--repo') ?? process.cwd());
+function accessInfo(stored) {
+  const scopes = Array.isArray(stored?.scopes) ? stored.scopes : null;
+  const expiresAt = stored?.expiresAt ?? null;
+  const expired = !!expiresAt && Date.parse(expiresAt) <= Date.now();
+  const allows = scope => expired ? false : scopes?.includes(scope) ?? null;
+  return {site:stored?.site ?? null, scopes, expiresAt, expired,
+    canReadJourneys:allows('read:job_check'), canRun:allows('run:tests'), canSave:allows('write:job_import'),
+    runsFolder:path.join(repoDir(),'.job-check','runs')};
+}
 const linkFile = () => path.join(repoDir(), '.job-check', 'revealwhy.json');
 const jobsVersionFile = () => path.join(repoDir(), '.job-check', 'jobs-version.json');
 const importsFile = () => path.join(repoDir(), '.job-check', 'imports.json');
@@ -704,7 +713,11 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
 } else if (cmd === 'status') {
   const l = link();
   const id = l?.productId;
-  out({ ok: true, connected: !!l && safeId(id) && fs.existsSync(keyFile(id)), linked: !!l, ...(l ? { productName: l.productName } : {}), keyOnThisMachine: !!id && safeId(id) && fs.existsSync(keyFile(id)), lastImport: readJson(importsFile(), {})?.[id]?.at(-1)?.importId ?? null });
+  const stored = id && safeId(id) ? readJson(keyFile(id)) : null;
+  const access = accessInfo(stored?.host === l?.host ? stored : null);
+  out({ ok: true, connected: !!stored?.key && stored.host === l?.host && !access.expired, linked: !!l,
+    productName:l?.productName, ...access, keyOnThisMachine: !!stored?.key,
+    lastImport: readJson(importsFile(), {})?.[id]?.at(-1)?.importId ?? null });
 } else if (cmd === 'start') {
   const host = checkHost(one('--host') ?? link()?.host ?? (process.env.REVEALWHY_HOST || DEFAULT_HOST));
   const r = await call(host, 'POST', '/api/free/start', { json: { client: 'job-check', mode: 'sign_in', scopes: has('--journeys') ? ['read:job_check','run:tests','write:job_import'] : SCOPES } });
@@ -712,15 +725,16 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     fail(`Too many sign-in requests. Try again in ${r.retryAfter} seconds. Keep your existing product.`, { retryAfterSeconds: r.retryAfter });
   }
   if (r.status !== 201 || !r.data?.claim_code) fail(`RevealWhy did not start a sign-in (${r.status})`);
-  writeSecret(PENDING(), JSON.stringify({ host, journeys: has('--journeys'), claim: r.data.claim_code, interval: r.data.interval ?? 3, expiresAt: Date.now() + (r.data.expires_in ?? 600) * 1000 }));
-  let url = r.data.verify_url;
+  let url = r.data.verify_url, requestedSite;
   try {
     const site = new URL(one('--run-site') ?? '');
-    if (site.protocol === 'https:') url += `${url.includes('?') ? '&' : '?'}site=${encodeURIComponent(site.origin)}`;
+    if (site.protocol === 'https:') requestedSite = site.origin;
+    if (requestedSite) url += `${url.includes('?') ? '&' : '?'}site=${encodeURIComponent(site.origin)}`;
   } catch {
     /* no site to offer */
   }
-  out({ ok: true, userCode: r.data.user_code, verifyUrl: url, say: `Open ${url} in your browser, sign in, enter ${r.data.user_code}, pick the product and tick the boxes (the upload box only within 5 minutes). Then tell me.` });
+  writeSecret(PENDING(), JSON.stringify({ host, requestedSite, journeys: has('--journeys'), claim: r.data.claim_code, interval: r.data.interval ?? 3, expiresAt: Date.now() + (r.data.expires_in ?? 600) * 1000 }));
+  out({ ok: true, userCode: r.data.user_code, verifyUrl: url, say: `Open ${url} in your browser, sign in, enter ${r.data.user_code}, check the website and choose access within 5 minutes. Then tell me.` });
 } else if (cmd === 'finish') {
   const p = readJson(PENDING());
   if (!p) fail('no sign-in started: run "connect.mjs start" first');
@@ -753,8 +767,10 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
   fs.rmSync(PENDING(), { force: true });
   const id = String(a.project_id);
   if (!safeId(id) || id.startsWith('_')) fail('RevealWhy answered with an unusable product id');
+  if (p.journeys && p.requestedSite && (!URL.canParse(a.project_site) || new URL(a.project_site).origin !== p.requestedSite))
+    fail('The approved website did not match the request. No key was saved. Revoke the grant in product Settings and reconnect the exact site.');
   writeSecret(keyFile(id), JSON.stringify({ host: p.host, key: a.api_key, productName: a.project_name ?? id, site: a.project_site ?? null, expiresAt: a.expires_at ?? null, scopes: a.scopes ?? [] }));
-  const missing = (p.journeys ? ['read:job_check','run:tests','write:job_import'] : SCOPES).filter((x) => !(a.scopes ?? SCOPES).includes(x));
+  const missing = (p.journeys ? ['read:job_check','run:tests','write:job_import'] : SCOPES).filter((x) => !(a.scopes ?? []).includes(x));
   const same = (() => {
     if(p.journeys && !runSite) return !!a.project_site;
     if (!a.project_site) return true; // the product was chosen for this run's site on the page itself
@@ -772,7 +788,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
   fs.writeFileSync(linkFile(), JSON.stringify({ host: p.host, productId: id, productName: a.project_name ?? id }, null, 1) + '\n');
   // G31c: who approved, masked by the server ("o***@acme.example"), said next to the product so the user can tell it was them
   const approvedAs = typeof a.approved_as === 'string' && a.approved_as.trim() ? a.approved_as.trim().slice(0, 120) : null;
-  out({ ok: true, linked: linkFile(), productId: id, productName: a.project_name ?? id, ...(approvedAs ? { approvedAs } : {}), say: `Connected to "${a.project_name ?? id}"${approvedAs ? `. Approved by ${approvedAs}` : ''}.`, expiresAt: a.expires_at ?? null, ...(missing.length ? { scopesNotGiven: missing } : {}) });
+  out({ ok: true, linked: linkFile(), productId: id, productName: a.project_name ?? id, ...(approvedAs ? { approvedAs } : {}), say: `Connected to "${a.project_name ?? id}"${approvedAs ? `. Approved by ${approvedAs}` : ''}.`, ...accessInfo(readJson(keyFile(id))), ...(missing.length ? { scopesNotGiven: missing } : {}) });
 } else if (cmd === 'link') {
   // after the site question: link this repository to a product whose key this machine already holds
   const id = String(one('--product') ?? '');

@@ -21,7 +21,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.21.1";
+export const VERSION = "2.21.2";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -326,10 +326,12 @@ const waitHint = (retryAfter: string | null) => {
 
 const statusTool = (m: Mode) => (m === "sign_in" ? "sign_in_status" : "start_free_status");
 
-async function startFree(mode: Mode = "free", scopes: string[] = []): Promise<ToolResult> {
+async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string): Promise<ToolResult> {
   // A start already waiting: the same link again, rather than a second start (5 an hour per network).
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
+      return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
     return text(`A ${pendingClaim.mode === "sign_in" ? "sign-in" : "start"} is already waiting for approval. The person approves at ${pendingClaim.verifyUrl} (code ${pendingClaim.userCode}); then call ${statusTool(pendingClaim.mode)}.`);
   }
   // A start_free key the API has since refused may be replaced; a configured key never is.
@@ -358,13 +360,18 @@ async function startFree(mode: Mode = "free", scopes: string[] = []): Promise<To
     return text(`RevealWhy could not start a free project right now (HTTP ${r.status}). Try again in a minute. If it keeps failing, the person can sign up in RevealWhy, create a key under Keys (https://my.revealwhy.com/p/<product id>/keys) and set REVEALWHY_API_KEY.`, true);
   }
   const ttl = Number(r.data.expires_in) || 600;
+  if (site && mode === "sign_in") {
+    const approval = new URL(r.data.verify_url);
+    approval.searchParams.set("site",new URL(site).origin);
+    r.data.verify_url = approval.href;
+  }
   const made: Pending = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
   savePending(made);
   if (mode === "sign_in") {
     return text(
-      `Ask the person to open this link, sign in, pick their product and approve: ${made.verifyUrl}\n` +
+      `Ask the person to open this link, sign in, verify the website and choose whether to save results before approving: ${made.verifyUrl}\n` +
         `The page shows the code ${made.userCode}; it must match. The link works for ${Math.round(ttl / 60)} minutes` +
-        `${scopes.length ? `, and the permissions you asked for can be ticked in the first 5` : ""}.\n` +
+        `${scopes.length ? `, and additional permissions are available for the first 5 minutes` : ""}.\n` +
         `Then call sign_in_status every few seconds until it says signed in.`,
     );
   }
@@ -421,6 +428,13 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
+    if (mode === "sign_in") {
+      const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
+      if (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)) {
+        clearPending();
+        return text("The approved website did not match the request. This key was not saved. Stop, revoke the mismatched grant in product Settings and connect the exact site again.", true);
+      }
+    }
     // A sign-in that replaced a key from start_free: that key stays valid until the owner removes it (review of A2, L2).
     const replaced = mode === "sign_in" && !!API_KEY && KEY_SOURCE === "start_free" && !keyRejected;
     API_KEY = r.data.api_key;
@@ -434,7 +448,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
       const can = Array.isArray(r.data.scopes) ? plainScopes(r.data.scopes) : "read results";
       const name = typeof r.data.project_name === "string" && r.data.project_name ? r.data.project_name : r.data.project_id;
       return text(
-        `Signed in to ${untrusted(name)}. I can ${can}. The owner can take this back any time in RevealWhy, in the product's Settings where its keys are listed. ` +
+        `Signed in to ${untrusted(name)}. I can ${can}. ${r.data.project_site ? "Website " + untrusted(r.data.project_site) + ". " : ""}${Array.isArray(r.data.scopes) && !r.data.scopes.includes("write:job_import") ? "Saving journey results is off. " : ""}The owner can take this back any time in RevealWhy, in the product's Settings where its keys are listed. ` +
           `${kept ? "The key is saved on this computer for the next session." : "The key could not be saved, so it lasts for this session only."}` +
           `${replaced ? " The key this session had before still works until the owner removes it there." : ""}`,
       );
@@ -567,7 +581,7 @@ async function connectionStatus(projectId: string, only?: Provider): Promise<Too
 async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolResult> {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : []);
+  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
