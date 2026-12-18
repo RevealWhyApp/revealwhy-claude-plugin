@@ -136,4 +136,15 @@ test(${JSON.stringify(`${job} (${route})${says ? `: ${says}` : ''}`)}, async () 
 });
 `,
 );
-console.log(JSON.stringify({ frozen: true, spec: file, steps: steps.length, run: `npx playwright test -c ${to}` }));
+// Opt-in local plan. Watch reads data only, never evaluates a generated test as code.
+let watchFile;
+if (one('--finding')) {
+  if (!one('--product') || !one('--role') || run.JC_MODE==='act' || !['screen','menus'].includes(route))
+    fail('Watch requires --product, --role and a read-only screen walk');
+  const plan={schema:'job-check-watch/1',job,route:'screen',mode:'look',finding:one('--finding'),
+    role:one('--role'),product:one('--product'),start:run.JC_START,device:run.JC_DEVICE==='phone'||run.JC_DEVICE==='tablet'?run.JC_DEVICE:'computer',
+    viewport:run.JC_VIEWPORT,steps,words:doneWhen};
+  watchFile=path.join(to,name+'-'+one('--finding').replace(/[^a-zA-Z0-9_-]/g,'')+'.watch.json');
+  fs.writeFileSync(watchFile,JSON.stringify(plan,null,2),{mode:0o600});
+}
+console.log(JSON.stringify({ frozen: true, watchFile, spec: file, steps: steps.length, run: `npx playwright test -c ${to}` }));

@@ -3,7 +3,7 @@
  * job-check ⇄ RevealWhy (optional; nothing here runs unless the user asks to connect or to send a run).
  *
  *   node connect.mjs result  --run <run folder> --summary <summary.json> --jobs <jobs.json>
- *        Writes into the run: job-check-result.json (job-check-result/1, vendor/job-check-result.ts), findings.json and
+ *        Writes into the run: job-check-result.json (job-check-result/2, vendor/job-check-result.ts), findings.json and
  *        inventory.json (jobs.yaml as JSON). Local only: no network. Prints {result, findings, jobs, keep}; "keep" says
  *        whether the run has something to keep.
  *   node connect.mjs status  [--repo <folder>]
@@ -25,15 +25,27 @@
  *
  * Server contract (Engine, 5 Dec; built against the self-test's stub, test/stub-revealwhy.mjs):
  *   POST /api/free/start {client:"job-check", mode:"sign_in", scopes}        → 201 {claim_code, user_code, verify_url, expires_in, interval}
+ *   GET  /api/projects/:id/jobs                                              → {version, roles, jobs} (version null: no list yet)
+ *   PUT  /api/projects/:id/jobs {base_version, schema:"job-list/1", roles, jobs, source:"plugin"}
+ *        → 201 {version} | 409 {code:"stale_version", current} | 400 {code, path, problems} | 403 (the key lacks write:jobs)
+ * J3: `connect.mjs jobs pull` keeps the product's stored list in <repo>/.job-check/jobs.json (and its version in
+ * jobs-version.json); `connect.mjs jobs push --jobs <jobs.json>` checks the list here first, then stores it as the next
+ * version (never over a version it has not seen: a 409 says pull first). An upload carries the version it walked.
  *   POST /api/free/claim {claim_code}   (every interval s)                    → 202 pending | 200 {status:"approved", api_key, project_id,
  *        project_name, project_site?, expires_at, scopes} | 403 denied/not_owner | 410 expired/claimed | 409 too_many_keys | 404 | 400
  *   POST /api/projects/:id/job-import {result, inventory, findings, files:[{sha256,bytes,type,role}], release_label?} (≤ 2 MB)
- *        → 201 {import_id, release_no, missing} | 200 (the same result again) | 429 {code:"import_limit"} | 400 {code, path}
+ *        → 201 {import_id, release_no, missing, url, jobs: [{id, url}]} | 200 (the same result again) | 429 {code:"import_limit"} | 400 {code, path}
+ *          (G15: url is the check's page, jobs[].url each job's permalink; G33: both on the app's origin, with path relative)
  *   PUT  /api/projects/:id/job-import/:importId/files/:sha256   raw bytes   → 204 | 400
- *   GET  /api/projects/:id/job-check/diff?import=<id>&against=<id>          → per job fixed|newly_broken|still_broken|still_done|cannot_compare
+ *   GET  /api/projects/:id/job-check/diff?import=<id>&against=<id>          → per job fixed|newly_broken|still_broken|still_done|got_harder|got_easier|cannot_compare|not_checked,
+ *                                                                            and per route (new_route, route_not_run)
+ * Locally, with no account: `connect.mjs diff --run <this run> --against <an earlier run>` compares the same way.
  * The claim code is sent only to /api/free/claim and never printed. Every call goes only to the linked host, over https
  * (http only for 127.0.0.1 / localhost), never through a redirect. A key is never printed.
  */
+import { conflicts } from './meaning.mjs';
+import { fileURLToPath } from 'node:url';
+import { validActorChecks } from './actor-checks.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,9 +54,16 @@ import crypto from 'node:crypto';
 /** The RevealWhy address. Single placeholder, like the README's PUBLIC_REPO: replace once the public host is fixed. */
 // the RevealWhy API (the same host as the revealwhy plugin's MCP server); REVEALWHY_HOST or --host overrides it
 export const DEFAULT_HOST = 'https://beta.revealwhy.com';
-export const SCOPES = ['read:attention', 'write:job_import', 'read:job_check'];
-export const RESULT_SCHEMA = 'job-check-result/1';
-export const FINDING_KINDS = ['hidden_way', 'misread_word', 'dead_end', 'permission_dead_end', 'no_effect', 'route_disagrees', 'assistant_off_task', 'contradicting_status'];
+export const SCOPES = ['read:attention', 'write:job_import', 'read:job_check', 'write:jobs'];
+export const RESULT_SCHEMA = 'job-check-result/2';
+// W2: /2 adds RouteRun.cite and the visitor's step why/expected, and numbers each attempt; a /1 run folder still uploads
+const RESULT_SCHEMAS = ['job-check-result/1', RESULT_SCHEMA];
+export const FINDING_KINDS = ['hidden_way', 'misread_word', 'dead_end', 'permission_dead_end', 'no_effect', 'route_disagrees', 'assistant_off_task', 'contradicting_status', 'covered_action'];
+// the kind /2 added (the banner rule, the coordinator's final ruling of 12 Dec: a key action hidden behind a cookie banner,
+// a chat window or another box), with its /1 kind: `result --kinds v1` writes it for a RevealWhy that does not read it
+// yet (coveredBy and the finding's words keep what covered the press)
+export const NEW_KINDS = { covered_action: 'hidden_way' };
+const COVER_KINDS = ['consent', 'chat', 'other'];
 export const STRENGTHS = ['measured', 'accessibility_tree', 'before_after', 'visual'];
 /** findings.md's severities ("blocks the job" …), on the wire as RevealWhy's words. */
 export const SEVERITIES = ['blocks_the_job', 'hidden_way', 'misread', 'extra_steps'];
@@ -65,6 +84,7 @@ const keyFile = (id) => path.join(KEYS(), `${id}.key`);
 const PENDING = () => path.join(HOME(), 'pending-sign-in.json'); // holds the claim code: owner only, never printed
 const repoDir = () => path.resolve(one('--repo') ?? process.cwd());
 const linkFile = () => path.join(repoDir(), '.job-check', 'revealwhy.json');
+const jobsVersionFile = () => path.join(repoDir(), '.job-check', 'jobs-version.json');
 const importsFile = () => path.join(repoDir(), '.job-check', 'imports.json');
 const readJson = (f, dflt = null) => {
   try {
@@ -105,7 +125,7 @@ async function call(host, method, p, { token, json, body, type } = {}) {
   } catch {
     data = { text: text.slice(0, 200) };
   }
-  return { status: r.status, data };
+  return { status: r.status, data, retryAfter: Number(r.headers.get('retry-after')) };
 }
 
 // ───────────────────────────── the result (local) ─────────────────────────────
@@ -126,6 +146,164 @@ export function jobVerdict(runs) {
   return { verdict: 'done_with_struggle', why: `Done in ${told.length === 1 ? 'the run' : `all ${told.length} runs`}, with a struggle in ${struggled}.` };
 }
 
+// ───────────────────────────── the local compare (no account needed) ─────────────────────────────
+
+const OK = (v) => v === 'done' || v === 'done_with_struggle';
+/** The verdict-to-verdict rule, for a whole job or one route: shared/job-import.ts verdictChange, line for line. */
+export function verdictChange(a, b) {
+  if (a === undefined || b === undefined || a === null || b === null || a === 'could_not_tell' || b === 'could_not_tell') return 'cannot_compare';
+  if (a === 'done' && b === 'done_with_struggle') return 'got_easier';
+  if (a === 'done_with_struggle' && b === 'done') return 'got_harder';
+  if (OK(a) && OK(b)) return 'still_done';
+  if (OK(a)) return 'fixed';
+  if (OK(b)) return 'newly_broken';
+  return 'still_broken';
+}
+const DIFF_ROUTES = ['screen', 'assistant', 'help'];
+// G30 (the compare rules of 12 Dec): each route AND device is its own slot; never infer a computer from a missing device
+const DEVICES = ['computer', 'phone', 'tablet'];
+const COMPARE_DEVICES = [...DEVICES, 'unknown'];
+const slotKey = (route, device) => `${route}\u0000${device}`;
+const routeVerdicts = (j) => {
+  const out = new Map();
+  for (const route of DIFF_ROUTES)
+    for (const device of COMPARE_DEVICES) {
+      const runs = (j?.runs ?? []).filter((r) => r.route === route && (DEVICES.includes(r.device) ? r.device : 'unknown') === device);
+      if (runs.length) out.set(slotKey(route, device), jobVerdict(runs).verdict);
+    }
+  return out;
+};
+// a finding's identity across checks (shared/job-import.ts, line for line): its place and words, normalised, whichever job
+// saw it; or the same place with words that mostly agree (Jaccard of words longer than 2 letters ≥ 0.6)
+const normPlace = (p) => String(p ?? '').trim().toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
+const normWords = (w) => String(w ?? '').toLowerCase().replace(/\bf\d+\b/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const wordSet = (w) => new Set(normWords(w).split(' ').filter((t) => t.length > 2));
+function fnv(x) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < x.length; i++) {
+    h ^= x.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+export const findingFingerprint = (f) => `fp_${fnv(`${normPlace(f.place)}\u0000${normWords(f.words)}`)}`;
+export function sameFinding(a, b) {
+  if (findingFingerprint(a) === findingFingerprint(b)) return true;
+  if (normPlace(a.place) !== normPlace(b.place)) return false;
+  const x = wordSet(a.words);
+  const y = wordSet(b.words);
+  if (!x.size || !y.size) return false;
+  let both = 0;
+  for (const t of x) if (y.has(t)) both++;
+  return both / (x.size + y.size - both) >= 0.6;
+}
+const matchIn = (f, list) => list.find((g) => sameFinding(f, g));
+// Keep offline matching in step with shared/job-import.ts. IDs can be reused.
+function sameIdAcross(a, b) {
+  if (!a.id || a.id !== b.id || a.kind !== b.kind || a.jobId !== b.jobId) return false;
+  const x = wordSet(a.words), y = wordSet(b.words);
+  const common = [...x].filter((word) => y.has(word));
+  const useful = common.filter((word) => !/^(the|and|but|for|that|with|does|not|when|button|this|from)$/.test(word));
+  return useful.length > 0 && (common.length / (x.size + y.size - common.length) >= 0.3 ||
+    (normPlace(a.place) === normPlace(b.place) && useful.length >= 2));
+}
+/** G13: the places a check looked at: every page its walks stood on (address and screen name) and every page a verdict cites. */
+export function visitedPlaces(jobs) {
+  const out = new Set();
+  for (const j of jobs ?? [])
+    for (const r of j.runs ?? []) {
+      for (const st of r.steps ?? []) {
+        out.add(normPlace(st.page));
+        if (st.pageName) out.add(normPlace(st.pageName));
+      }
+      for (const c of r.cite ?? []) out.add(normPlace(c.page));
+    }
+  out.delete('');
+  return out;
+}
+/**
+ * This run's result against an earlier one, the server's rule (shared/job-import.ts diffImports, the compare rules of 12 Dec):
+ * per job, read only from the route-and-device slots walked in BOTH runs (a slot new in this run never moves the job);
+ * each slot says its own change (route lines carry device), one with no earlier check new_route, one walked before and
+ * not now route_not_run; no slot in both: cannot_compare. A finding belongs to the product (place and words, any job;
+ * job_ids lists where it was seen). A missing finding is never automatically closed.
+ */
+export function diffResults(to, from) {
+  const nowJ = new Map((to.jobs ?? []).map((j) => [j.id, j]));
+  const thenJ = new Map((from.jobs ?? []).map((j) => [j.id, j]));
+  const ids = [...new Set([...nowJ.keys(), ...thenJ.keys()])];
+  const jobs = ids.map((id) => {
+    const a = nowJ.get(id);
+    const b = thenJ.get(id);
+    if (!a) return { id, name: String(b?.goal ?? id), before: b?.verdict ?? null, after: b?.verdict ?? null, change: 'not_checked' };
+    const definition = side => {
+      const job = side.inventory?.jobs?.find(j => j.id === id);
+      return JSON.stringify([job?.role, job?.goal, job?.done_when]);
+    };
+    const comparable = b && a.goal?.trim() && definition(to) === definition(from) && a.side === b.side && a.goal?.trim().replace(/\s+/g, ' ') === b.goal?.trim().replace(/\s+/g, ' ');
+    const now = routeVerdicts(a);
+    const then = routeVerdicts(b);
+    const matches = (j, k) => (j.runs ?? []).filter(r => slotKey(r.route, DEVICES.includes(r.device) ? r.device : 'unknown') === k);
+    const same = k => new Set([...matches(a,k), ...matches(b,k)].map(r => r.by)).size === 1;
+    const criteria = to.inventory?.jobs?.find(j => j.id === id)?.done_when;
+    const disputed = !a.side || !Array.isArray(criteria) || !criteria.length ||
+      !criteria.every(c => typeof c === 'string' && c.trim() && c.trim().toLowerCase() !== 'none given') ||
+      (a.doneWhenMet ?? a.done_when_met)?.length !== criteria.length || (to.findings ?? []).some(f => f.jobId === id && f.kind === 'contradicting_status') ||
+      (a.doneWhenMet ?? a.done_when_met ?? []).includes(false);
+    const routes = now.size && then.size
+      ? DIFF_ROUTES.flatMap((route) => COMPARE_DEVICES.map((device) => [route, device])).filter(([r, d]) => now.has(slotKey(r, d)) || then.has(slotKey(r, d))).map(([route, device]) => {
+          const after = now.get(slotKey(route, device)) ?? null;
+          const before = then.get(slotKey(route, device)) ?? null;
+          const other = before === null ? then : now;
+          const crossed = (before === null || after === null) && COMPARE_DEVICES.some((d) =>
+            (d === 'unknown') !== (device === 'unknown') && other.has(slotKey(route, d)));
+          const k = slotKey(route, device);
+          let change = !comparable || crossed ? 'not_comparable' : before === null ? 'new_route'
+            : after === null ? 'route_not_run' : !same(k) ? 'not_comparable' : verdictChange(after, before);
+          if (before && after && (a.verdict === 'could_not_tell' || b.verdict === 'could_not_tell' ||
+              (change === 'fixed' && (disputed || device === 'unknown' || !matches(a,k)[0]?.by || matches(a,k).some(r => !OK(r.verdict)))))) change = 'cannot_compare';
+          return { route, device, before, after, change };
+        })
+      : [];
+    let change;
+    if (!comparable) change = 'cannot_compare';
+    else if (routes.length && a.verdict !== 'could_not_tell' && b.verdict !== 'could_not_tell') {
+      const both = [...now.keys()].filter((k) => then.has(k) && same(k));
+      change = both.length ? verdictChange(jobVerdict(both.map((k) => ({ verdict: now.get(k) }))).verdict, jobVerdict(both.map((k) => ({ verdict: then.get(k) }))).verdict) : 'cannot_compare';
+    } else change = now.size || then.size ? 'cannot_compare' : verdictChange(a.verdict, b?.verdict);
+    if (change === 'fixed') {
+      const blocks = routes.filter(r => r.before === 'not_done');
+      if (blocks.some(r => r.change === 'still_broken')) change = 'still_broken';
+      else if (!blocks.length || a.runs.some(r => !OK(r.verdict)) || disputed || blocks.some(r => r.change !== 'fixed')) change = 'cannot_compare';
+    }
+    if (['got_easier','still_done'].includes(change) && routes.some(r => r.before === 'not_done' && r.change !== 'fixed')) change = 'cannot_compare';
+    return { id, name: String(a.goal ?? id), before: b?.verdict ?? null, after: a.verdict, change, ...(routes.length ? { routes } : {}) };
+  });
+  const nowAll = to.findings ?? [];
+  const thenAll = from.findings ?? [];
+  const uniq = (list) => list.reduce((out, f) => (matchIn(f, out) ? out : [...out, f]), []);
+  const visited = (f) => {
+    const j = nowJ.get(f.jobId);
+    return j && j.verdict !== 'could_not_tell' && j.goal === thenJ.get(f.jobId)?.goal &&
+      j.side === thenJ.get(f.jobId)?.side && visitedPlaces([j]).has(normPlace(f.place));
+  };
+  const jobsOf = (f, side) => [...new Set(side.filter((g) => sameFinding(f, g)).map((g) => g.jobId))];
+  const now = uniq(nowAll);
+  const before = uniq(thenAll);
+  const fNow = new Map(now.map((f) => [findingFingerprint(f), f]));
+  const fThen = new Map(before.map((f) => [findingFingerprint(now.find((g) => sameIdAcross(f, g)) ?? matchIn(f, now) ?? f), f]));
+  const brief = (f, side, state) => {
+    const previous = state === 'still' ? fThen.get(findingFingerprint(f)) : null;
+    const key = findingFingerprint(previous && sameIdAcross(previous, f) ? previous : f);
+    return { id: f.id, key, jobId: f.jobId, job_ids: jobsOf(f, side), words: f.words, state };
+  };
+  const findings = [
+    ...[...fNow].map(([k, f]) => brief(f, nowAll, fThen.has(k) ? 'still' : 'new')),
+    ...[...fThen].filter(([k]) => !fNow.has(k)).map(([, f]) => brief(f, thenAll, visited(f) ? 'not_seen_again' : 'not_checked')),
+  ];
+  return { jobs, findings };
+}
+
 const actionsOf = (walkDir) =>
   (() => {
     try {
@@ -138,44 +316,134 @@ const actionsOf = (walkDir) =>
 /**
  * summary.json, written by the main session from the checked reports (only what the verifier kept):
  * { product, site, startedAt, finishedAt, notes?: [..],
- *   jobs: [{ id, role, goal, critical?, routes: [{ route: "menus"|"help"|"assistant", walk: "<folder under the run>",
+ *   jobs: [{ id, role, goal, critical?, routes: [{ route: "menus"|"help"|"assistant", by?: "agent"|"simulation", walk: "<folder under the run>", device?: "computer"|"phone"|"tablet",
  *            verdict: "done"|"done with a struggle"|"reached the send step"|"not done"|"could_not_tell"|"skipped (budget)",
  *            why, cite: [log lines], struggle?: [..], visitorSaid?, wordsNotUnderstood?: [..],
- *            lostAt?: { line, control } }], routesNotRun?: [{ route, why }] }],
+ *            lostAt?: { line, control }, key?: [log line | { line, caption (cut to 120 on a word) }, ≤ 8 with the stuck one] }], routesNotRun?: [{ route, why }],
+ *            summary? (≤ 160), doneWhenMet?: [true|false, one per done_when item of the job list] }],
  *   findings: [{ id, jobId, route, kind (FINDING_KINDS), severity ("blocks the job"|"hidden way"|"misread"|"extra steps"), strength (STRENGTHS), place, words,
- *                evidence: [{ walk, line }], certainty?: "seen once"|"confirmed", status?, firstSeen?, lastSeen?, issue? }] }
+ *                evidence: [{ walk, line }], certainty?: "seen once"|"confirmed", status?, firstSeen?, lastSeen?, issue?,
+ *                title? (≤ 90), impact? (≤ 160), change? (≤ 200) }] }
  */
-export function buildResult(run, summary) {
+export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}) {
   const problems = [];
+  // the results page's plain words (all optional; the page falls back without them): checked for length here
+  const plain = (v, max, where) => {
+    if (v === undefined || v === null) return undefined;
+    if (typeof v !== 'string' || !v.trim() || v.length > max) {
+      problems.push(`${where} is plain text of at most ${max} characters`);
+      return undefined;
+    }
+    return v.trim();
+  };
   const walkOf = (w) => {
     const d = path.resolve(run, String(w ?? ''));
     if (!d.startsWith(path.resolve(run) + path.sep)) problems.push(`walk "${w}" is not inside the run folder`);
     return d;
   };
+  const reviews = [];
+  const reserved = new Set((summary.findings ?? []).map(f => f.id));
+  let sequence = 0;
+  const walkRun = new Map(); // a walk folder → its attempt number, for the findings' evidence
   const jobs = (summary.jobs ?? []).map((j) => {
+    if (j.actorChecks !== undefined && !validActorChecks(j.actorChecks)) problems.push(j.id + ": invalid actorChecks");
     if (!safeId(j.id)) problems.push(`job id "${j.id}"`);
-    const runs = (j.routes ?? []).map((r) => {
+    const attempts = {}; // per route: the nth walk of that route for this job is attempt n
+    // G34: a route not walked (budget) is no run: it goes to routesNotRun with its why, never could_not_tell
+    const notWalked = (j.routes ?? []).filter((r) => r.verdict === 'skipped (budget)').map((r) => ({ route: ROUTE_OF[r.route] ?? r.route, why: 'Not walked: this run\u2019s budget ran out first.' }));
+    const runs = (j.routes ?? []).filter((r) => r.verdict !== 'skipped (budget)').map((r) => {
       const route = ROUTE_OF[r.route];
       const verdict = VERDICT_OF[r.verdict];
+      if (r.by !== undefined && !['agent', 'simulation'].includes(r.by)) problems.push(j.id + ': a plugin run must be agent or simulation');
       if (!route) problems.push(`${j.id}: route "${r.route}"`);
       if (!verdict) problems.push(`${j.id}: verdict "${r.verdict}"`);
       const cite = (r.cite ?? []).map(Number);
       if (!cite.length) problems.push(`${j.id} ${r.route}: the verdict cites no action-log line`);
       const dir = walkOf(r.walk);
       const lines = actionsOf(dir);
+      // Only accept paired frames in this walk. Retain the observation, not raw page text.
+      const seen = new Set();
+      for (const line of lines) for (const hit of Array.isArray(line.meaning) ? line.meaning : []) {
+        if (!hit || !Object.hasOwn(conflicts, hit.kind) || seen.has(hit.kind) || !line.screenshot) continue;
+        const earlier = lines.find(l => l.step === hit.from && l.screenshot && l.line <= line.line);
+        if (!earlier) continue;
+        const continuation = hit.continued && lines.find(l => l.step === hit.continued && l.screenshot && l.line > earlier.line && l.line < line.line);
+        if (hit.continued && !continuation) continue;
+        seen.add(hit.kind);
+        const copy = conflicts[hit.kind];
+        while (reserved.has('meaning-' + (++sequence))) {}
+        reviews.push({ id: 'meaning-' + sequence, jobId:j.id, route:r.route,
+          kind:'contradicting_status', severity:'misread', strength:'visual', ...copy,
+          place: String(line.title || j.goal).slice(0,160), words:copy.title,
+          evidence: [...new Set([earlier.line,...(continuation ? [continuation.line] : []),line.line])].map(line => ({walk:r.walk,line})) });
+      }
       for (const c of cite) if (!lines.some((l) => l.line === c)) problems.push(`${j.id} ${r.route}: cited line ${c} is not in ${r.walk}/actions.jsonl`);
       const steps = lines
         .filter((l) => !['start', 'stop'].includes(l.action))
-        .map((l, i, all) => ({ n: l.line, verb: l.action, control: l.name ?? l.label ?? null, page: l.screen ?? '', pageName: l.title ?? null, shot: l.screenshot ? `${r.walk}/${l.screenshot}` : null, why: '', expected: '', changed: i === 0 ? true : (all[i - 1].screen !== l.screen || all[i - 1].screenshot !== l.screenshot), refused: l.result === 'refused' || l.result === 'stopped by our guard' ? l.why ?? l.result : null }));
+        .map((l, i, all) => ({ n: l.line, verb: l.action, control: l.name ?? l.label ?? null, page: l.screen ?? '', pageName: l.title ?? null, shot: l.screenshot ? `${r.walk}/${l.screenshot}` : null, why: String(l.visitorWhy ?? ''), expected: String(l.expected ?? ''), changed: i === 0 ? true : (all[i - 1].screen !== l.screen || all[i - 1].screenshot !== l.screenshot), refused: l.result === 'refused' || l.result === 'stopped by our guard' ? l.why ?? l.result : null }));
+      for (const st of steps) {
+        const l = lines.find(line => line.line === st.n);
+        const box = l?.targetBox, {width, height} = l?.viewport ?? {};
+        if (!st.shot || l.screenChanged !== false || !box || !width || !height || !['click','tap','press'].includes(l.action) || st.refused) continue;
+        const left = Math.max(0, box.x), top = Math.max(0, box.y);
+        const right = Math.min(width, box.x + box.w), bottom = Math.min(height, box.y + box.h);
+        if (right > left && bottom > top) st.marks = [{kind: 'action', x: (left + right) * 50 / width, y: (top + bottom) * 50 / height}];
+      }
+      // the frames worth showing (at most 8 per run): the ones the summary names, and the stuck step
+      // a key frame is a log line, or {line, caption} (the strip's caption, at most 120 characters)
+      const annotations = new Map();
+      const captions = new Map();
+      const keyGiven = (Array.isArray(r.key) ? r.key : []).map((x) => {
+        if (x && typeof x === 'object') {
+          // the server keeps at most 120 characters: a longer caption is cut on a word
+          if (Array.isArray(x.marks) && x.marks.length) annotations.set(Number(x.line), x.marks);
+          const c = typeof x.caption === 'string' ? x.caption.replace(/\s+/g, ' ').trim() : '';
+          if (c) captions.set(Number(x.line), c.length <= 120 ? c : (c.slice(0, 121).replace(/\s+\S*$/, '') || c.slice(0, 120)).trim());
+          return Number(x.line);
+        }
+        return Number(x);
+      });
+      const keyLines = [...new Set([...keyGiven, ...(r.lostAt ? [Number(r.lostAt.line)] : [])])];
+      if (keyLines.length > 8) problems.push(`${j.id} ${r.route}: at most 8 key frames per run (the stuck step counts)`);
+      for (const k of keyLines) if (!steps.some((st) => st.n === k)) problems.push(`${j.id} ${r.route}: key frame ${k} is not a step of ${r.walk}`);
+      for (const st of steps)
+        if (keyLines.includes(st.n)) {
+          st.key = true;
+          if (st.shot && annotations.has(st.n)) st.marks = [...(st.marks ?? []), ...annotations.get(st.n)];
+          if (captions.has(st.n)) st.caption = captions.get(st.n);
+        }
       const why = r.verdict === 'reached the send step' ? 'We stopped before the final send (sending is off on this site).' : r.verdict === 'skipped (budget)' ? 'Not walked: this run\u2019s budget ran out first.' : String(r.why ?? '');
       const shots = steps.filter((s) => s.shot);
+      const run = (attempts[route] = (attempts[route] ?? 0) + 1);
+      walkRun.set(String(r.walk ?? ''), run);
+      // the verdict's cited lines, each with its frame: the episode link (route + run + step + shot)
+      const citeOut = cite.map((c) => {
+        const l = lines.find((x) => x.line === c);
+        return { step: c, shot: l?.screenshot ? `${r.walk}/${l.screenshot}` : null, page: l?.screen ?? '' };
+      });
       return {
         route,
-        run: 1,
+        run,
+        ...(r.by ? { by: r.by } : {}),
         verdict,
         // could_not_tell in job-check is always ours: our guard, our budget, our look-only rule or a known limit
         ...(verdict === 'could_not_tell' ? { ours: true } : {}),
+        // G34: our safety stopped the walk at the send step: its own state on the page, with the step and the control
+        ...(r.verdict === 'reached the send step'
+          ? (() => {
+              const at = lines.find((l) => l.result === 'stopped by our guard') ?? lines.find((l) => l.line === cite.at(-1));
+              return at ? { reachedSend: { step: at.line, control: at.name ?? at.label ?? null } } : {};
+            })()
+          : {}),
         why,
+        cite: citeOut,
+        // Use the named device or observed viewport. Missing evidence stays unknown.
+        ...(() => {
+          const vp = lines.find((l) => l.viewport && Number(l.viewport.width) > 0 && Number(l.viewport.height) > 0)?.viewport;
+          const viewport = vp ? { width: Math.round(Number(vp.width)), height: Math.round(Number(vp.height)) } : null;
+          const device = DEVICES.includes(r.device) ? r.device : viewport ? (viewport.width < 600 ? 'phone' : viewport.width < 1024 ? 'tablet' : 'computer') : undefined;
+          return { device, ...(viewport ? { viewport } : {}) };
+        })(),
         struggle: r.struggle ?? [],
         steps,
         lostAt: r.lostAt ? { page: lines.find((l) => l.line === r.lostAt.line)?.screen ?? '', control: r.lostAt.control ?? null, step: Number(r.lostAt.line) } : null,
@@ -189,20 +457,50 @@ export function buildResult(run, summary) {
         actions: steps.filter((s) => !['look', 'scroll', 'wait'].includes(s.verb)).length,
       };
     });
+    if (!runs.length) return null; // G34: a job with no route walked is left out (the server carries it as not checked)
     const jv = jobVerdict(runs);
-    return { id: j.id, side: String(j.role ?? ''), goal: String(j.goal ?? ''), verdict: jv.verdict, why: jv.why, runs, routesNotRun: (j.routesNotRun ?? []).map((x) => ({ route: ROUTE_OF[x.route] ?? x.route, why: x.why })), costUsd: 0 };
+    const summaryLine = plain(j.summary, 160, `${j.id}: summary`);
+    let met;
+    if (j.doneWhenMet !== undefined) {
+      const items = listJobs?.find((x) => x.id === j.id)?.done_when;
+      if (!Array.isArray(j.doneWhenMet) || !j.doneWhenMet.every((b) => typeof b === 'boolean')) problems.push(`${j.id}: doneWhenMet is a list of true/false`);
+      else if (!Array.isArray(items) || items.length !== j.doneWhenMet.length) problems.push(`${j.id}: doneWhenMet has one true/false per done_when item of the job list (${Array.isArray(items) ? items.length : 'none'})`);
+      else met = j.doneWhenMet;
+    }
+    return { id: j.id, side: String(j.role ?? ''), goal: String(j.goal ?? ''), verdict: jv.verdict, why: jv.why, ...(summaryLine ? { summary: summaryLine } : {}), ...(met ? { doneWhenMet: met } : {}), ...(j.actorChecks ? { actorChecks: j.actorChecks } : {}), runs, routesNotRun: [...(j.routesNotRun ?? []).map((x) => ({ route: ROUTE_OF[x.route] ?? x.route, why: x.why })), ...notWalked], costUsd: 0 };
   });
-  const findings = (summary.findings ?? []).map((f) => {
+  const walkedJobs = jobs.filter(Boolean);
+  const findings = [...(summary.findings ?? []), ...reviews].map((f) => {
     if (!FINDING_KINDS.includes(f.kind)) problems.push(`${f.id}: kind "${f.kind}" (one of ${FINDING_KINDS.join(', ')})`);
     if (!SEVERITIES.includes(severityOf(f.severity))) problems.push(`${f.id}: severity "${f.severity}" (one of blocks the job, hidden way, misread, extra steps)`);
     if (!STRENGTHS.includes(f.strength)) problems.push(`${f.id}: strength "${f.strength}" (one of ${STRENGTHS.join(', ')})`);
     if (!(f.evidence ?? []).length) problems.push(`${f.id}: no evidence`);
+    // a covered press: its coveredBy (kind, the covered control, the cover's words) and its kind agree
+    if (f.coveredBy !== undefined) {
+      const c = f.coveredBy;
+      if (!c || !COVER_KINDS.includes(c.kind) || (c.control !== undefined && typeof c.control !== 'string') || typeof c.words !== 'string') problems.push(`${f.id}: coveredBy is {kind: consent|chat|other, control (when known), words}`);
+      else if (f.kind !== 'covered_action') problems.push(`${f.id}: a covered press is kind covered_action`);
+    } else if (NEW_KINDS[f.kind]) problems.push(`${f.id}: kind ${f.kind} needs its coveredBy (from the covered action-log line)`);
     const evidence = (f.evidence ?? []).map((e) => {
       const l = actionsOf(walkOf(e.walk)).find((x) => x.line === Number(e.line));
       if (!l) problems.push(`${f.id}: evidence line ${e.line} is not in ${e.walk}/actions.jsonl`);
-      return { route: ROUTE_OF[f.route] ?? 'screen', run: 1, step: Number(e.line), shot: l?.screenshot ? `${e.walk}/${l.screenshot}` : null };
+      // the spot on that screenshot: the pressed element's box (viewport CSS pixels, as the screenshot is taken), only when
+      // the press left the screen as it was (the box still points at the element), clipped to the screenshot
+      const tb = l?.targetBox;
+      const vw = l?.viewport?.width;
+      const vh = l?.viewport?.height;
+      let box = null;
+      if (tb && l.screenChanged === false && l.screenshot && vw && vh) {
+        const x = Math.max(0, tb.x);
+        const y = Math.max(0, tb.y);
+        const w = Math.min(vw, tb.x + tb.w) - x;
+        const h = Math.min(vh, tb.y + tb.h) - y;
+        if (w > 0 && h > 0) box = { x, y, w, h };
+      }
+      return { route: ROUTE_OF[f.route] ?? 'screen', run: walkRun.get(String(e.walk ?? '')) ?? 1, step: Number(e.line), shot: l?.screenshot ? `${e.walk}/${l.screenshot}` : null, ...(box ? { box } : {}) };
     });
-    return { f, evidence };
+    const words3 = { title: plain(f.title, 90, `${f.id}: title`), impact: plain(f.impact, 160, `${f.id}: impact`), change: plain(f.change, 200, `${f.id}: change`) };
+    return { f, evidence, words3 };
   });
   const now = new Date().toISOString();
   const result = {
@@ -211,21 +509,21 @@ export function buildResult(run, summary) {
     site: String(summary.site ?? ''),
     startedAt: summary.startedAt ?? now,
     finishedAt: summary.finishedAt ?? now,
-    model: 'the user’s own Claude Code session (job-check plugin)',
+    model: plain(summary.model, 400, 'model') ?? 'Local job-check · model not reported',
     vision: true,
     runsPerRoute: 1,
     caps: { perJobUsd: 0, perRunUsd: 0 },
     costUsd: 0,
-    notes: [...(summary.notes ?? []), 'Walked by job-check (local, free): one blind visitor per route; verdicts checked against the action log; findings kept by a fresh verifier.'],
-    jobs,
-    findings: findings.map(({ f, evidence }) => ({ id: f.id, jobId: f.jobId, route: ROUTE_OF[f.route] ?? 'screen', kind: f.kind, place: String(f.place ?? ''), words: String(f.words ?? ''), evidence, certainty: f.certainty === 'confirmed' ? 'confirmed' : 'seen once', runsSeen: 1 })),
+    notes: [...(summary.notes ?? []), 'Local job-check. See the run notes for the method and any independent review.'],
+    jobs: walkedJobs,
+    findings: findings.map(({ f, evidence, words3 }) => ({ ...Object.fromEntries(Object.entries(words3).filter(([, v]) => v)), id: f.id, jobId: f.jobId, route: ROUTE_OF[f.route] ?? 'screen', kind: kinds === 'v1' && NEW_KINDS[f.kind] ? NEW_KINDS[f.kind] : f.kind, place: String(f.place ?? ''), words: String(f.words ?? ''), evidence, certainty: f.certainty === 'confirmed' ? 'confirmed' : 'seen once', runsSeen: Math.max(1, new Set(evidence.map((e) => e.run)).size), ...(f.coveredBy ? { coveredBy: { kind: f.coveredBy.kind, ...(f.coveredBy.control ? { control: String(f.coveredBy.control).slice(0, 60) } : {}), words: String(f.coveredBy.words).slice(0, 120) } } : {}) })),
   };
   const register = {
     schema: 'job-check-findings/1',
     product: result.product,
-    findings: findings.map(({ f, evidence }) => ({ id: f.id, jobId: f.jobId, route: f.route, kind: f.kind, severity: severityOf(f.severity), evidence_strength: f.strength, place: f.place ?? '', words: f.words ?? '', evidence, status: f.status ?? 'open', firstSeen: f.firstSeen ?? now.slice(0, 10), lastSeen: f.lastSeen ?? now.slice(0, 10), issue: f.issue ?? null })),
+    findings: findings.map(({ f, evidence, words3 }) => ({ ...Object.fromEntries(Object.entries(words3).filter(([, v]) => v)), id: f.id, jobId: f.jobId, route: f.route, kind: kinds === 'v1' && NEW_KINDS[f.kind] ? NEW_KINDS[f.kind] : f.kind, severity: severityOf(f.severity), evidence_strength: f.strength, place: f.place ?? '', words: f.words ?? '', evidence, status: f.status ?? 'open', firstSeen: f.firstSeen ?? now.slice(0, 10), lastSeen: f.lastSeen ?? now.slice(0, 10), issue: f.issue ?? null })),
   };
-  const keep = jobs.some((j) => j.runs.some((r) => r.verdict !== 'could_not_tell')) || register.findings.length > 0;
+  const keep = walkedJobs.some((j) => j.runs.some((r) => r.verdict !== 'could_not_tell')) || register.findings.length > 0;
   return { result, register, problems, keep };
 }
 
@@ -234,11 +532,11 @@ export function buildResult(run, summary) {
 const SHOT_TYPE = (f) => (/\.png$/i.test(f) ? 'image/png' : /\.jpe?g$/i.test(f) ? 'image/jpeg' : null);
 
 /** What an upload holds: the result, the jobs, the findings, the result's screenshots and (optionally) this run's replays. */
-export function manifestOf(run, { release, replays } = {}) {
+export function manifestOf(run, { release, replays, recordings = false } = {}) {
   const result = readJson(path.join(run, 'job-check-result.json'));
   const findings = readJson(path.join(run, 'findings.json'));
   const inventory = readJson(path.join(run, 'inventory.json'));
-  if (!result || result.schema !== RESULT_SCHEMA || !findings || !inventory) return { error: 'no job-check-result.json, findings.json and inventory.json in the run: run "connect.mjs result" first' };
+  if (!result || !RESULT_SCHEMAS.includes(result.schema) || !findings || !inventory) return { error: 'no job-check-result.json, findings.json and inventory.json in the run: run "connect.mjs result" first' };
   const files = [];
   const add = (abs, rel, type, role) => {
     const b = fs.readFileSync(abs);
@@ -251,6 +549,22 @@ export function manifestOf(run, { release, replays } = {}) {
   for (const p of [...shots].sort()) {
     const abs = path.resolve(run, p);
     if (abs.startsWith(path.resolve(run) + path.sep) && fs.existsSync(abs) && SHOT_TYPE(p)) add(abs, p, SHOT_TYPE(p), 'shot');
+  }
+  if (recordings) {
+    const root = fs.realpathSync(run);
+    const used = new Set();
+    for (const job of result.jobs) for (const attempt of job.runs) {
+      const dirs = new Set(attempt.steps.filter(s=>s.shot).map(s=>path.dirname(s.shot)));
+      if (dirs.size !== 1) continue;
+      const rel = path.join([...dirs][0],'journey.rrweb.gz');
+      const abs = path.resolve(root,rel);
+      if (!abs.startsWith(root+path.sep) || !fs.existsSync(abs)) continue;
+      if (fs.realpathSync(abs)!==abs || used.has(abs) || !fs.statSync(abs).isFile()) return {error:'Use one private recording folder per attempt, without links.'};
+      if (fs.statSync(abs).size>2097152) return {error:'A recording exceeds 2 MiB. Keep it local and preview without --recordings.'};
+      used.add(abs);
+      add(abs,rel,'application/gzip','recording');
+    }
+    if (!used.size) return {error:'No recordings matched a walk with screenshots. Review the run or omit --recordings.'};
   }
   if (replays) {
     const routes = { screen: 'menus', help: 'help', assistant: 'assistant' };
@@ -274,13 +588,111 @@ export function manifestOf(run, { release, replays } = {}) {
 const cmd = args[0];
 const link = () => readJson(linkFile());
 
-if (cmd === 'result') {
+// A read-only trigger for a locally reviewed multi-role adapter. Never return credentials.
+export async function readRecheckImport({product,importId}, expectedVersion) {
+  const local=link();
+  if (!safeId(product)||!safeId(importId)||local?.productId!==product) throw Error('Wrong product or import');
+  const stored=readJson(keyFile(product));
+  if(!stored?.key||checkHost(stored.host)!==DEFAULT_HOST||checkHost(local.host)!==DEFAULT_HOST)
+    throw Error('Connect this product first');
+  const base='/api/projects/'+product;
+  const catalog=await call(DEFAULT_HOST,'GET',base+'/jobs',{token:stored.key});
+  if(catalog.status!==200||catalog.data?.version!==expectedVersion)throw Error('Refresh the approved plan');
+  const r=await call(DEFAULT_HOST,'GET',base+'/job-imports/'+importId,{token:stored.key});
+  if(r.status!==200||r.data?.id!==importId)throw Error('Cannot read this check');
+  return r.data;
+}
+
+if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(process.argv[1]) !== fileURLToPath(import.meta.url)) {
+  // Library import, no CLI side effects.
+} else if (cmd === 'journeys') {
+  const {connected}=await import('./connected.mjs');
+  try {out(await connected({call,one,keyFile,link,repoDir,readJson,safeId}));}
+  catch(e){fail(e.message);}
+} else if (cmd === 'watch') {
+  const l = link();
+  const product=one('--product'), finding=one('--finding'), id=one('--import');
+  if(!safeId(product) || product!==l?.productId || !safeId(id) || !safeId(finding) || !one('--spec'))
+    fail('watch needs this folder’s --product, --import, --finding and --spec path to a local .watch.json');
+  const stored=readJson(keyFile(product));
+  if(!stored?.key || checkHost(stored.host)!==checkHost(l.host)) fail('Connect this product on this machine first.');
+  const {watch}=await import('./watch.mjs');
+  try {
+    await watch({product,finding,spec:path.resolve(one('--spec')),once:has('--once'),out,get:async()=>{
+      const r=await call(checkHost(stored.host),'GET','/api/projects/'+product+'/job-imports/'+id,{token:stored.key});
+      if(r.status!==200 || r.data?.id!==id) throw new Error('Cannot read this check');
+      return r.data;
+    }});
+  } catch {fail('Could not read the approved replay plan or its linked check. Check the product, file and connection.');}
+} else if (cmd === 'diff') {
+  const read = (d) => readJson(path.join(path.resolve(d ?? ''), 'job-check-result.json'));
+  const to = read(one('--run'));
+  const from = read(one('--against'));
+  if (!to || !from) fail('diff --run <this run> --against <an earlier run>: both need job-check-result.json (run "connect.mjs result" first)');
+  const inventory = flag => readJson(path.join(path.resolve(one(flag)), 'inventory.json'));
+  out({ ok: true, ...diffResults({...to, inventory:inventory('--run')}, {...from, inventory:inventory('--against')}) });
+} else if (cmd === 'jobs') {
+  // J3: the product's stored job list (job-list/1), pulled into this repository or pushed from it
+  const sub = args[1];
+  const l = readJson(linkFile(), null);
+  if (!l?.productId) fail('this repository is not connected: run "connect.mjs start" first');
+  const stored = readJson(keyFile(l.productId), null);
+  if (!stored?.key) fail('no key on this machine for this product: connect again');
+  const base = `/api/projects/${l.productId}`;
+  const jobsFile = () => path.join(repoDir(), '.job-check', 'jobs.json');
+  if (sub === 'resume' || sub === 'remember') {
+    if (!safeId(l.productId) || checkHost(stored.host)!==checkHost(l.host)) fail('Connect this product on this machine first.');
+    const {brief,checkedDraft}=await import('./product-memory.mjs');
+    const writing=sub==='remember';
+    let json;
+    if(writing){
+      try { json=checkedDraft(readJson(path.resolve(one('--file')??'')),l.productId); }
+      catch {fail('Use a reviewed memory draft for this product with the version returned by resume.');}
+    }
+    const r=await call(checkHost(stored.host),writing?'PUT':'GET',base+'/jobs/memory',{token:stored.key,json});
+    if(r.status===409)fail('The plan changed. Resume again and review the new evidence before saving.');
+    if(r.status===401||r.status===403)fail(writing?'An owner must grant write:jobs.':'This connection needs read:job_check.');
+    if(writing && r.status===201)out({ok:true,version:r.data.version});
+    else if(!writing && r.status===200 && r.data?.productId===l.productId && Array.isArray(r.data.entries))out({ok:true,...brief(r.data)});
+    else fail('Memory unavailable or incompatible. Keep the current work local.',{status:r.status});
+  } else if (sub === 'pull') {
+    const r = await call(l.host, 'GET', `${base}/jobs`, { token: stored.key });
+    if (r.status === 401 || r.status === 403) fail(`RevealWhy refused the key (${r.status}): connect again`);
+    if (r.status !== 200 || !r.data) fail(`RevealWhy answered ${r.status}`);
+    const { version = null, roles = [], jobs = [] } = r.data;
+    if (version === null) { out({ ok: true, version: null, roles: 0, jobs: 0, say: 'no job list is stored for this product yet: push one' }); process.exit(0); }
+    fs.mkdirSync(path.dirname(jobsFile()), { recursive: true });
+    fs.writeFileSync(jobsFile(), JSON.stringify({ schema: 'job-list/1', roles, jobs }, null, 1));
+    fs.writeFileSync(jobsVersionFile(), JSON.stringify({ productId: l.productId, version }, null, 1));
+    out({ ok: true, version, roles: roles.length, jobs: jobs.length, file: jobsFile(),
+      ...(!jobs.length ? { say: 'No runnable journeys. Restore a journey or add one in RevealWhy before checking.' } : {}) });
+  } else if (sub === 'push') {
+    const input = readJson(path.resolve(one('--jobs') ?? jobsFile()), null);
+    if (!input) fail('no list: --jobs <jobs.json>');
+    const { checkList } = await import('./jobs.mjs');
+    const c = checkList(input);
+    if (c.problems) fail('the list does not hold up (nothing was sent)', { problems: c.problems.slice(0, 50) });
+    const jv = readJson(jobsVersionFile(), null);
+    const baseVersion = jv && jv.productId === l.productId ? jv.version : null;
+    const r = await call(l.host, 'PUT', `${base}/jobs`, { token: stored.key, json: { base_version: baseVersion, schema: c.list.schema, roles: c.list.roles, jobs: c.list.jobs, source: 'plugin' } });
+    if (r.status === 409) fail(`the stored list moved on (version ${r.data?.current ?? '?'}; this repository has ${baseVersion ?? 'none'}): pull it, merge your changes, and push again`, { current: r.data?.current ?? null });
+    if (r.status === 403) fail('this key may not store the job list (it lacks write:jobs): connect again and tick the job list box');
+    if (r.status === 401) fail('RevealWhy refused the key: connect again');
+    if (r.status === 400) fail('RevealWhy refused the list', { code: r.data?.code, path: r.data?.path, problems: r.data?.problems ?? [] });
+    if (r.status !== 201 || !Number.isInteger(r.data?.version)) fail(`RevealWhy answered ${r.status}`);
+    fs.mkdirSync(path.dirname(jobsVersionFile()), { recursive: true });
+    fs.writeFileSync(jobsVersionFile(), JSON.stringify({ productId: l.productId, version: r.data.version }, null, 1));
+    out({ ok: true, version: r.data.version, roles: c.list.roles.length, jobs: c.list.jobs.length });
+  } else fail('usage: connect.mjs jobs pull | jobs push [--jobs <jobs.json>] | jobs resume | jobs remember --file <draft.json>');
+} else if (cmd === 'result') {
   const run = path.resolve(one('--run') ?? '');
   const summary = readJson(path.resolve(one('--summary') ?? ''));
   if (!summary) fail('no summary: --summary <file>');
   const jobsFile = readJson(path.resolve(one('--jobs') ?? ''));
   if (!jobsFile || !Array.isArray(jobsFile.jobs)) fail('no jobs: --jobs <jobs.json>, jobs.yaml as JSON (with its jobs list)');
-  const { result, register, problems, keep } = buildResult(run, summary);
+  const kinds = one('--kinds') ?? 'v2';
+  if (!['v1', 'v2'].includes(kinds)) fail('--kinds is v2 (the default) or v1 (for a RevealWhy that does not read covered_action yet)');
+  const { result, register, problems, keep } = buildResult(run, summary, { kinds, listJobs: jobsFile.jobs });
   if (problems.length) fail('the summary does not hold up', { problems });
   fs.writeFileSync(path.join(run, 'job-check-result.json'), JSON.stringify(result, null, 1));
   fs.writeFileSync(path.join(run, 'findings.json'), JSON.stringify(register, null, 1));
@@ -292,9 +704,12 @@ if (cmd === 'result') {
   out({ ok: true, connected: !!l && safeId(id) && fs.existsSync(keyFile(id)), linked: !!l, ...(l ? { productName: l.productName } : {}), keyOnThisMachine: !!id && safeId(id) && fs.existsSync(keyFile(id)), lastImport: readJson(importsFile(), {})?.[id]?.at(-1)?.importId ?? null });
 } else if (cmd === 'start') {
   const host = checkHost(one('--host') ?? link()?.host ?? (process.env.REVEALWHY_HOST || DEFAULT_HOST));
-  const r = await call(host, 'POST', '/api/free/start', { json: { client: 'job-check', mode: 'sign_in', scopes: SCOPES } });
+  const r = await call(host, 'POST', '/api/free/start', { json: { client: 'job-check', mode: 'sign_in', scopes: has('--journeys') ? ['read:job_check','run:tests','write:job_import'] : SCOPES } });
+  if (r.status === 429 && Number.isSafeInteger(r.retryAfter) && r.retryAfter > 0) {
+    fail(`Too many sign-in requests. Try again in ${r.retryAfter} seconds. Keep your existing product.`, { retryAfterSeconds: r.retryAfter });
+  }
   if (r.status !== 201 || !r.data?.claim_code) fail(`RevealWhy did not start a sign-in (${r.status})`);
-  writeSecret(PENDING(), JSON.stringify({ host, claim: r.data.claim_code, interval: r.data.interval ?? 3, expiresAt: Date.now() + (r.data.expires_in ?? 600) * 1000 }));
+  writeSecret(PENDING(), JSON.stringify({ host, journeys: has('--journeys'), claim: r.data.claim_code, interval: r.data.interval ?? 3, expiresAt: Date.now() + (r.data.expires_in ?? 600) * 1000 }));
   let url = r.data.verify_url;
   try {
     const site = new URL(one('--run-site') ?? '');
@@ -307,11 +722,20 @@ if (cmd === 'result') {
   const p = readJson(PENDING());
   if (!p) fail('no sign-in started: run "connect.mjs start" first');
   const runSite = one('--run-site');
-  if (!runSite) fail('--run-site <the site this run walked> is needed, to check it is the same product');
+  if (!runSite && !p.journeys) fail('--run-site <the site this run walked> is needed, to check it is the same product');
   let a = null;
+  let retries = 0;
   for (;;) {
     if (Date.now() > p.expiresAt) (fs.rmSync(PENDING(), { force: true }), fail('the code expired: start again'));
-    const r = await call(p.host, 'POST', '/api/free/claim', { json: { claim_code: p.claim } });
+    const r = await call(p.host, 'POST', '/api/free/claim', { json: { claim_code: p.claim } }).catch(() => ({ status: 0 }));
+    // Temporary outages do not invalidate the private claim. Never start a second request here.
+    if (r.status === 0 || r.status === 429 || r.status >= 500) {
+      const backoff = Math.min(60, 2 ** ++retries);
+      const delay = Math.max(backoff, r.retryAfter || 0, r.data?.error === 'rate_limiter_unavailable' ? 60 : 0);
+      await new Promise(resolve => setTimeout(resolve, Math.min(delay * 1000, Math.max(0, p.expiresAt - Date.now()))));
+      continue;
+    }
+    retries = 0;
     if (r.status === 200 && r.data?.status === 'approved' && r.data.api_key) {
       a = r.data;
       break;
@@ -327,8 +751,9 @@ if (cmd === 'result') {
   const id = String(a.project_id);
   if (!safeId(id) || id.startsWith('_')) fail('RevealWhy answered with an unusable product id');
   writeSecret(keyFile(id), JSON.stringify({ host: p.host, key: a.api_key, productName: a.project_name ?? id, site: a.project_site ?? null, expiresAt: a.expires_at ?? null, scopes: a.scopes ?? [] }));
-  const missing = SCOPES.filter((x) => !(a.scopes ?? SCOPES).includes(x));
+  const missing = (p.journeys ? ['read:job_check','run:tests','write:job_import'] : SCOPES).filter((x) => !(a.scopes ?? SCOPES).includes(x));
   const same = (() => {
+    if(p.journeys && !runSite) return !!a.project_site;
     if (!a.project_site) return true; // the product was chosen for this run's site on the page itself
     try {
       return new URL(a.project_site).host === new URL(runSite).host;
@@ -342,7 +767,9 @@ if (cmd === 'result') {
   }
   fs.mkdirSync(path.dirname(linkFile()), { recursive: true });
   fs.writeFileSync(linkFile(), JSON.stringify({ host: p.host, productId: id, productName: a.project_name ?? id }, null, 1) + '\n');
-  out({ ok: true, linked: linkFile(), productId: id, productName: a.project_name ?? id, expiresAt: a.expires_at ?? null, ...(missing.length ? { scopesNotGiven: missing } : {}) });
+  // G31c: who approved, masked by the server ("o***@acme.example"), said next to the product so the user can tell it was them
+  const approvedAs = typeof a.approved_as === 'string' && a.approved_as.trim() ? a.approved_as.trim().slice(0, 120) : null;
+  out({ ok: true, linked: linkFile(), productId: id, productName: a.project_name ?? id, ...(approvedAs ? { approvedAs } : {}), say: `Connected to "${a.project_name ?? id}"${approvedAs ? `. Approved by ${approvedAs}` : ''}.`, expiresAt: a.expires_at ?? null, ...(missing.length ? { scopesNotGiven: missing } : {}) });
 } else if (cmd === 'link') {
   // after the site question: link this repository to a product whose key this machine already holds
   const id = String(one('--product') ?? '');
@@ -359,8 +786,17 @@ if (cmd === 'result') {
   const stored = readJson(keyFile(l.productId));
   if (!stored?.key) fail(`this machine holds no key for ${l.productName}: connect again to join it`);
   if (checkHost(stored.host) !== checkHost(l.host)) fail('the key on this machine is for another RevealWhy address than this repository’s link');
-  const m = manifestOf(run, { release: one('--release'), replays: one('--replays') });
+  const m = manifestOf(run, { release: one('--release'), replays: one('--replays'), recordings: has('--recordings') });
   if (m.error) fail(m.error);
+  // A folder configured for one staging site must never forward another site's screenshots.
+  const { readProduct } = await import('./product.mjs');
+  const profile = readProduct(repoDir());
+  if (!profile.missing) {
+    if (profile.problems.length) fail('Review this folder’s product settings before sharing results.');
+    let origin;
+    try { origin = new URL(m.manifest.result.site).origin; } catch { fail('The result needs its site URL.'); }
+    if (origin !== new URL(profile.product.site).origin) fail('This result is for a different site. Open its own product folder.');
+  }
   const previewFile = path.join(run, 'upload-preview.json');
   if (cmd === 'preview') {
     const byType = {};
@@ -371,7 +807,13 @@ if (cmd === 'result') {
       findings: m.manifest.result.findings.length,
       files: byType,
       totalBytes: m.files.reduce((s, i) => s + i.bytes, 0),
-      note: 'Screenshots show whatever was on the screen. The test account is blurred in them; nothing else is changed.',
+      note: byType.recording
+        ? 'Includes browser recordings with page text and interactions. Review each recording and any screenshots for private information before sharing.'
+        : byType.shot
+        ? 'Review screenshots for private information before uploading.'
+        : byType.replay
+          ? 'Includes replay files without screenshots. Review the files and report text before uploading.'
+          : 'Text only. Includes the job list, results and findings. Review them before uploading.',
       ...(m.manifest.release_label ? { release: m.manifest.release_label } : {}),
     };
     fs.writeFileSync(previewFile, JSON.stringify({ sha: m.sha, productId: l.productId, shown, files: m.files }, null, 1));
@@ -382,19 +824,23 @@ if (cmd === 'result') {
     if (!pv) fail('no preview of this run: run "connect.mjs preview" and show it to the user first');
     if (pv.sha !== m.sha || pv.productId !== l.productId) fail('the run (or the product) changed since its preview: preview it again and ask again');
     const base = `/api/projects/${l.productId}`;
-    const r = await call(l.host, 'POST', `${base}/job-import`, { token: stored.key, json: m.manifest });
+    const jv = readJson(jobsVersionFile(), null);
+    const manifest = jv && jv.productId === l.productId && Number.isInteger(jv.version) && jv.version >= 1 ? { ...m.manifest, jobs_version: jv.version } : m.manifest;
+    const r = await call(l.host, 'POST', `${base}/job-import`, { token: stored.key, json: manifest });
     if (r.status === 429) fail('RevealWhy takes 20 runs per product per day: send this one tomorrow');
     if (r.status === 400) fail(`RevealWhy refused the run: ${r.data?.code ?? 'invalid'}${r.data?.path ? ` at ${r.data.path}` : ''}`);
     if (r.status === 401 || r.status === 403) fail(`RevealWhy refused the key (${r.status}): it may have expired (90 days) or lack the upload scope. Connect again.`);
     if (r.status !== 200 && r.status !== 201) fail(`RevealWhy did not take the run (${r.status})`);
-    const { import_id: importId, release_no: releaseNo = null, missing = [] } = r.data ?? {};
+    const { import_id: importId, release_no: releaseNo = null, missing = [], url: checkRel = null, jobs: jobRels = [] } = r.data ?? {};
     if (!safeId(importId)) fail('RevealWhy answered with an unusable import id');
     let sent = 0;
     for (const h of missing) {
       const inv = m.files.find((i) => i.sha256 === h);
       if (!inv) continue; // the server can only ask for files the manifest listed
       const src = inv.role === 'replay' ? path.join(path.resolve(one('--replays')), path.basename(inv.path)) : path.resolve(run, inv.path);
-      const p = await call(l.host, 'PUT', `${base}/job-import/${importId}/files/${h}`, { token: stored.key, body: fs.readFileSync(src), type: inv.type });
+      const body = fs.readFileSync(src);
+      if (sha(body) !== inv.sha256) fail('A file changed after preview. Preview again before sending.');
+      const p = await call(l.host, 'PUT', `${base}/job-import/${importId}/files/${h}`, { token: stored.key, body, type: inv.type });
       if (p.status !== 200 && p.status !== 201 && p.status !== 204) fail(`a file was not taken (${p.status}); the run was imported without it`, { importId });
       sent += 1;
     }
@@ -408,8 +854,27 @@ if (cmd === 'result') {
       diff = d.status === 200 ? d.data : { unavailable: d.status };
     }
     fs.rmSync(previewFile, { force: true });
-    out({ ok: true, importId, releaseNo, again: r.status === 200, filesSent: sent, filesAlreadyThere: m.manifest.files.length - sent, diff, product: l.productName ?? l.productId, where: `in RevealWhy, under ${l.productName ?? 'your product'}: each job's verdict, its steps and screenshots, and the findings` });
+    // G15: each job's own page (its permalink in this check), else the check's page. G33: the server gives each link on
+    // the app's origin (my.revealwhy.com), never its API host; an older server gave paths, taken on the connected host
+    const onApp = (u) => {
+      if (typeof u !== 'string' || !/^https:\/\//i.test(u)) return null;
+      try { return new URL(u).toString(); } catch { return null; }
+    };
+    const onHost = (rel) => {
+      if (typeof rel !== 'string' || !rel.startsWith('/') || rel.startsWith('//')) return null;
+      try {
+        const u = new URL(rel, l.host);
+        return u.origin === new URL(l.host).origin ? u.toString() : null;
+      } catch {
+        return null;
+      }
+    };
+    const appCheck = onApp(checkRel);
+    const checkPage = appCheck ?? onHost(checkRel) ?? onHost(`/p/${encodeURIComponent(l.productId)}/connected/${encodeURIComponent(importId)}`);
+    const jobUrl = new Map((Array.isArray(jobRels) ? jobRels : []).filter((j) => j && typeof j.id === 'string').map((j) => [j.id, onApp(j.url) ?? onHost(j.url)]));
+    const links = { check: checkPage, jobs: (m.manifest.result?.jobs ?? []).map((j) => ({ id: j.id, url: jobUrl.get(j.id) ?? checkPage, ...(jobUrl.get(j.id) ? {} : { fallback: 'the check page' }) })) };
+    out({ ok: true, importId, releaseNo, again: r.status === 200, filesSent: sent, filesAlreadyThere: m.manifest.files.length - sent, diff, product: l.productName ?? l.productId, links, where: `in RevealWhy, under ${l.productName ?? 'your product'}: each job's verdict, its steps and screenshots, and the findings (${checkPage ?? 'the product page'})` });
   }
 } else {
-  fail('usage: node connect.mjs result|status|start|finish|link|preview|upload (see the top of this file)');
+  fail('usage: node connect.mjs result|diff|jobs|status|start|finish|link|preview|upload (see the top of this file)');
 }

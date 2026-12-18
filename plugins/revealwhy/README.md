@@ -31,7 +31,7 @@ of just those steps. The problem closes, or it comes back.
 ## What's included
 
 <!-- generated:tools -->
-**106 MCP tools**: 61 read-only, 40 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
+**109 MCP tools**: 63 read-only, 41 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:jobs` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
 
 | Tool | What it does | Access |
 |---|---|---|
@@ -124,6 +124,7 @@ of just those steps. The problem closes, or it comes back.
 | `list_testers` | RevealWhy testers | read (`write:accounts`) |
 | `name_test_thing` | Name things on a test copy | **writes** (`write:setup`) |
 | `list_test_things` | Named things on a test copy | read (`write:setup`) |
+| `import_jobs` | Import the product's job list | **writes** (`write:jobs`) |
 | `plan_test` | Plan a test: read the estimate | read (`run:tests`) |
 | `start_test` | Start the test | **writes** (`run:tests`) |
 | `stop_test` | Stop a test | **writes** (`run:tests`) |
@@ -133,6 +134,8 @@ of just those steps. The problem closes, or it comes back.
 | `list_test_issues` | Problems found | read (`read:findings`) |
 | `get_test_issue` | One problem found | read (`read:findings`) |
 | `why_could_not_tell` | Why a goal could not be told | read (`read:findings`) |
+| `list_jobs` | The product's jobs and their latest checks | read (`read:job_check`) |
+| `get_latest_results` | The latest job check, short | read (`read:job_check`) |
 | `send_to_github` | Send a problem to GitHub | **writes** (`write:tickets`) |
 | `send_to_notion` | Send a problem to Notion | **writes** (`write:tickets`) |
 | `mark_fix_shipped` | Report that a fix is shipped | **writes** (`write:fix_shipped`) |
@@ -154,7 +157,7 @@ of just those steps. The problem closes, or it comes back.
 | `cta-attention-audit` | Find call-to-action buttons visitors actually SEE but don't click, using measured exposure and attention (not guesswork heatmaps), with a cited expected lift and prerequisite checks. |
 | `eye-tracking-study` | Run a webcam eye-tracking study on a page with Eye tracking (beta, paid plans): set it up, get one participant link per person, then read measured gaze back with its quality bands. |
 | `funnel-conformance` | Find the exact funnel step where visitors are lost — abandon vs detour — ranked by recoverable conversions, from real journeys on your site. |
-| `job-check` | Check whether newcomers can do their jobs in your product: draft the customer jobs from the code, confirm them with a few yes/no questions, then walk each job blind in a real browser (a screenshot after every action) and report done, done with a struggle, not done or could not tell, with evidence. |
+| `job-check` | Run all saved journeys for a connected RevealWhy product (including requests in other languages). |
 | `revealwhy-install` | Install RevealWhy analytics into the codebase you are working in: detect the framework and the existing cookie-consent setup, add one consent-gated loader module, wire 3–8 key product events, document it in CLAUDE.md, and verify. |
 | `revealwhy-setup` | Set up or troubleshoot the RevealWhy plugin connection: start free from the conversation (start_free), or create a scoped API key, configure REVEALWHY_API_KEY and REVEALWHY_PROJECT_ID, verify the connection and the tracking snippet. |
 | `test-this-project` | Test this project with RevealWhy: drive the whole test flow from here, in the app's order: set up the product, plan and run a test with simulated visitors, read the results, turn problems into GitHub or Notion tickets, report fixes, re-test, write a report and set a schedule. |

@@ -9,7 +9,7 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { z } from "zod";
+import { z } from "zod/v3";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,7 +17,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.18.2";
+export const VERSION = "2.20.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -60,7 +60,7 @@ const SETUP_HINT =
   "and REVEALWHY_PROJECT_ID to your project ID, then restart Claude Code.";
 
 /** The permissions only the owner's key for a coding agent carries (the server's TESTING_KEY_SCOPES): Keys never makes them. */
-const AGENT_KEY_ONLY_SCOPES = new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording"]);
+const AGENT_KEY_ONLY_SCOPES = new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording", "write:jobs", "write:runs"]);
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
 const text = (t: string, isError = false): ToolResult => ({ content: [{ type: "text", text: t }], ...(isError ? { isError } : {}) });
@@ -598,6 +598,8 @@ async function runFlowTool(tool: FlowTool, args: Record<string, any>): Promise<T
       const r = await apiCall(path, tool.scope, method, body);
       return r.ok ? { ok: true as const, data: fenceUntrusted(r.data) } : r;
     },
+    // only for data a tool sends back unchanged (import_jobs' previewed list); never shown as it is
+    raw: (path: string, method: FlowMethod = "GET", body?: Record<string, unknown>) => apiCall(path, tool.scope, method, body),
   };
   const out = await tool.run(args, ctx);
   return text(cap(out.text), out.isError);

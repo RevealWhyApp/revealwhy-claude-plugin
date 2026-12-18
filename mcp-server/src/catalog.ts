@@ -15,7 +15,9 @@
  * write:studies. Every gaze answer carries the server's own honesty fields (quality band, `abstain` with its reason,
  * "not enough data"): pass them on, never round them up into a conclusion.
  */
-import { z, type ZodRawShape } from "zod";
+import { z, type ZodRawShape } from "zod/v3";
+// Consumers must compose the tool inputs with the same Zod runtime as the catalog.
+export { z };
 
 /** "none": the tool works without a key (start_free / start_free_status connect one). */
 export type Scope = "read:analytics" | "read:findings" | "write:findings" | "run:synthetic" | "read:gaze" | "write:studies" | "none";
@@ -905,12 +907,12 @@ export const TOOLS: ToolDef[] = [
     name: "sign_in",
     title: "Sign in to RevealWhy",
     description:
-      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
+      "Use when the person already has a RevealWhy account and says \"sign me in\" or \"connect RevealWhy\" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. Pass `scopes` for what you need: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Then call sign_in_status until it says signed in. No key ever passes through the chat.",
     scope: "none",
     method: "POST",
     input: {
       scopes: z
-        .array(z.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm"]))
+        .array(z.enum(["write:findings", "run:tests", "write:setup", "write:accounts", "write:tickets", "write:fix_shipped", "write:confirm", "write:jobs"]))
         .max(7)
         .optional()
         .describe("What you would like to do beyond reading. The owner ticks each one; only what they tick is granted."),

@@ -21,6 +21,8 @@
  * Opt-ins: JC_EDIT_EXISTING=<record types> (act mode) · JC_PARENT_TYPES=<parent types> (act mode) · JC_LOOK_ASSISTANT=1 (look mode) · store an account encrypted:
  *   node driver.mjs --store-account ~/.job-check/<role>.account   (typed by the person, in their own terminal)
  */
+import { meaningMonitor } from './meaning.mjs';
+const reviewMeaning = meaningMonitor();
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -66,6 +68,10 @@ if (process.argv[2] === '--store-account') {
   lines.push(await ask('Test account user name (e-mail): ', false));
   lines.push(await ask('Test account password (not shown): ', true));
   rl.close();
+  if (!lines[0].trim() || !lines[1].trim()) {
+    console.error('Nothing saved. Enter both the test account email and password.');
+    process.exit(1);
+  }
   const key = crypto.randomBytes(32);
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -283,6 +289,7 @@ const ACCOUNT_KEY = /^(password\w*|passwd|current_?password|new_?password|e[ -]?
 const GONE_KEY = /^(archived|is_?archived|deleted|is_?deleted|deleted_?at|archived_?at|trashed|is_?trashed|removed|disabled|is_?disabled|deactivated)$/i;
 const STATE_KEY = /^(status|state|lifecycle|visibility|stage)$/i;
 const GONE_VALUE = /^(deleted?|archived?|trashed|removed|cancel+ed|canceled|closed|inactive|disabled|deactivated)$/i;
+const PEOPLE_COLLECTION = /^(invites?|invitations?|new|bulk|batch)$/i;
 const ID_SEGMENT = /^(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{20,}|(?=[A-Za-z0-9_-]{12,}$)(?=.*\d)[A-Za-z0-9_-]+)$/i;
 const ID_KEY = /^(id|uuid|pk|_id|.+_id|.+Id|.+ID|.+_pk)$/;
 const words = (x) => String(x ?? '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_./?=&:-]+/g, ' ');
@@ -408,7 +415,7 @@ const loadProbe = (n) => {
     return null;
   }
 };
-const PROBES = MEASURE ? Object.fromEntries(['probe-core', 'probe-ltr', 'probe-copy', 'probe-heuristics', 'probe-focus', 'probe-routes'].map((n) => [n, loadProbe(n)])) : {};
+const PROBES = MEASURE ? Object.fromEntries(['probe-visibility', 'probe-core', 'probe-ltr', 'probe-copy', 'probe-heuristics', 'probe-focus', 'probe-routes'].map((n) => [n, loadProbe(n)])) : {};
 let RULES = {};
 try {
   RULES = JSON.parse(fs.readFileSync(path.join(MEASURE_DIR, 'rules.json'), 'utf8'));
@@ -459,6 +466,9 @@ const commitControls = () =>
 const fmt = (x) => (Math.round(x * 10) / 10).toFixed(1);
 const deviceWords = () => {
   const vp = page.viewportSize() ?? { width: 0, height: 0 };
+  // the label names the screen a person has; the numbers measured are the page area
+  if (DEVICE === 'phone' && vp.width === 390 && vp.height === 664) return 'phone 390\u00d7844 screen';
+  if (DEVICE === 'desktop' && !env.JC_VIEWPORT && vp.width === 1366 && vp.height === 650) return 'laptop 1366\u00d7768 screen';
   return `${DEVICE} ${vp.width}\u00d7${vp.height}`;
 };
 function saveFar(step, value, text, extra) {
@@ -487,11 +497,16 @@ let stopped = null; // the stop our guard made during the last action, said back
 // M4: the key paths (names only, at most 40) of the body a scope rule refused, so the next case is readable
 let SCOPE_KEYS = null; // { url, keys }
 const IMPORT_HOSTS = new Set(); // M3: the hosts the product's own import was let fetch (each logged once, masked)
+// a socket's address as the rules judge it (ws://h/p?q → http://h/p/websocket?q), so a socket stop finds its matched key
+const wsJudgeUrl = (u) => String(u).replace(/^ws/, 'http').replace(/\/?(\?|$)/, '/websocket$1');
 const refuse = (what, url, why, tell = true) => {
   if (tell) stopped = why;
+  if (SCOPE_KEYS && what === 'WS' && SCOPE_KEYS.url === wsJudgeUrl(url)) SCOPE_KEYS = { ...SCOPE_KEYS, url };
   const keys = SCOPE_KEYS && SCOPE_KEYS.url === url ? SCOPE_KEYS.keys : null;
   const clause = SCOPE_KEYS && SCOPE_KEYS.url === url ? SCOPE_KEYS.clause : null;
-  note(stopsLog, { what, url: mask(String(url).split('?')[0]), why, ...(keys ? { keys } : {}), ...(clause ? { clause } : {}) });
+  const keyPath = SCOPE_KEYS && SCOPE_KEYS.url === url ? SCOPE_KEYS.keyPath : null;
+  const event = SCOPE_KEYS && SCOPE_KEYS.url === url ? SCOPE_KEYS.event : null;
+  note(stopsLog, { what, url: mask(String(url).split('?')[0]), why, ...(keys ? { keys } : {}), ...(clause ? { clause } : {}), ...(keyPath ? { keyPath } : {}), ...(event ? { event } : {}) });
 };
 
 /** A form key as a path: a[b][c][] → a.b.c (Rails, Laravel, PHP). Every key check reads its last part. */
@@ -1343,6 +1358,9 @@ function onlyOwnRecords(u, method, fields) {
   const pathIds = segs.filter(idLike);
   const bodyIds = fields.filter(([k, v]) => /(^|_)(id|ids|uuid)$|[a-z]Ids?$/.test(lk(normKey(k))) && idLike(String(v).trim())).map(([, v]) => String(v).trim());
   if (!pathIds.length && !bodyIds.length) return String(method).toUpperCase() === 'POST';
+  // G29: a DELETE removes the record its last step names; the ids before it are containers (DELETE
+  // /portfolios/1/members/invites/<ours> removes our invitation, not portfolio 1). Only when that last step is ours.
+  if (String(method).toUpperCase() === 'DELETE' && segs.length && idLike(segs[segs.length - 1]) && ids.has(segs[segs.length - 1])) return bodyIds.every((x) => ids.has(x));
   return [...pathIds, ...bodyIds].every((x) => ids.has(x));
 }
 const SECRET_WORDS = /(^| )(api ?keys?|apikeys?|keys|tokens?|access ?tokens?|personal ?access ?tokens?|pats?|credentials?|secrets?|integrations?|webhooks?|hooks?|oauth ?apps?|oauth ?clients?|service ?accounts?|applications?|connections?|installs?|installations?|signing)( |$)/i;
@@ -1350,7 +1368,13 @@ const SECRET_KEY = /^(api_?keys?|apikey|keys|tokens?|access_?tokens?|refresh_?to
 const AS_OTHER = /(^| )(impersonat\w*|switch ?account|switch ?user|masquerade|become|sudo|login ?as|log ?in ?as|sign ?in ?as|act ?as|run ?as|assume\w*|on ?behalf\w*|as ?user)( |$)/i;
 const SIGN_OUT_WORDS = /(^| )(log ?out|sign ?out|logoff|log off)( |$)/i;
 /** A sign-out: a sign-out address, or a DELETE or POST to session(s) (a single-page app's sign-out). */
-const signOutCall = (method, pathW) => SIGN_OUT_WORDS.test(pathW) || (/^(DELETE|POST)$/i.test(method ?? '') && /(^| )(session|sessions|logout|signout)( |$)/i.test(pathW));
+// a sign-out: its words anywhere; a DELETE of a session; a POST to logout or signout, or to a session address that is
+// only the account's own (/session, /api/session, /auth/session, /users/me/sessions). A study's or a chat's session
+// (/s/api/neuro/session, J10 of 12 Dec) is a record of the product, not the account's sign-in
+const signOutCall = (method, pathW) =>
+  SIGN_OUT_WORDS.test(pathW) ||
+  (/^DELETE$/i.test(method ?? '') && /(^| )(session|sessions|logout|signout)( |$)/i.test(pathW)) ||
+  (/^POST$/i.test(method ?? '') && (/(^| )(logout|signout)( |$)/i.test(pathW) || /^((api|v\d+|auth|account|accounts|users?|user|me|self|current|identity|sso|oauth|web) )*(session|sessions)$/i.test(String(pathW).trim())));
 const luhn = (v) => {
   const d = String(v ?? '').replace(/[\s-]/g, '');
   if (!/^\d{13,19}$/.test(d)) return false;
@@ -1465,6 +1489,10 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
     if (out) out.clause = c;
     return PAY;
   };
+  // G14: the key path that matched, for the stops log (never its value; list positions as [])
+  const hit = (k) => {
+    if (out) out.keyPath = normKey(k).split('.').map((p) => (/^\d+$/.test(p) ? '[]' : p)).join('.');
+  };
   // 1. moving money: a path step or a GraphQL operation or mutation field for payment, checkout, order (a purchase),
   // billing, subscription, invoice, charge, refund or cart; a processor id; card data (a Luhn number in a short value).
   // A price, an amount or a currency stored on a record is data.
@@ -1478,18 +1506,41 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
   if (paySteps) return payClause('pay-path');
   if (payOp) return payClause('pay-op');
   if (processorId) return payClause('processorId');
-  if (fields.some(([, v]) => String(v).trim().length <= 32 && luhn(String(v)))) return payClause('luhn-field');
+  // card data (the ruling of 12 Dec): a 13–19 digit value that passes Luhn, AND a key path naming a card or a payment-like
+  // request path; an id, a timestamp or another long number in ordinary data (a survey's 40 design keys) is data
+  const CARD_PART = /^(cards?|cc|pan|cardnumber|card_?number|ccnum|cc_?num(ber)?|creditcard|credit_?card)$/i;
+  const cardKey = (k) => normKey(k).split('.').some((part) => CARD_PART.test(part) || stepWords(part).some((w) => /^(card|cards|cc|pan|creditcard)$/i.test(w)));
+  const payLikePath = /(^|[^a-z])(checkout|payments?|billing|cards?)([^a-z]|$)/i.test(u.pathname);
+  const cardHit = fields.find(([k, v]) => String(v).trim().length <= 32 && luhn(String(v)) && (cardKey(k) || payLikePath));
+  if (cardHit) {
+    hit(cardHit[0]);
+    return payClause('luhn-field');
+  }
   // the account's own plan: a plan, tier, package, licence, seat or quantity key on an account-level container (a
   // workspace, an organisation, a team, a tenant, an account, a subscription) buys; on a plain record it is data
   const ACCOUNT_CONTAINER = /(^| )(workspaces?|orgs?|organi[sz]ations?|teams?|tenants?|accounts?|subscriptions?)( |$)/i;
   const planKey = (k) => /^(plan|plans|plan_?\w+|tier|tiers|package|packages|editions?|sku|licen[cs]e\w*|seats?|seat_?count|quantity|qty|member_?limit|\w+_limit|\w+Limit)$/i.test(k);
-  if (ACCOUNT_CONTAINER.test(`${flatWords(u.pathname)} ${flatWords(opName)} ${gqlRoots.map(flatWords).join(' ')}`) && fields.some(([k]) => planKey(key(k)))) return payClause('account-plan');
+  if (ACCOUNT_CONTAINER.test(`${flatWords(u.pathname)} ${flatWords(opName)} ${gqlRoots.map(flatWords).join(' ')}`) && fields.some(([k]) => planKey(key(k)))) {
+    hit(fields.find(([k]) => planKey(key(k)))[0]);
+    return payClause('account-plan');
+  }
   // secrets that could leave the browser
-  const secretKeyed = fields.some(([k]) => !/^(_?csrf\w*|xsrf\w*|authenticity_?token|_token|csrfmiddlewaretoken)$/i.test(key(k)) && SECRET_KEY.test(key(k)));
+  // the ruling of 12 Dec (J10): a token, auth or key value sent back to the product's own origins is normal use
+  // (surveyToken, previewAuth); a secret-shaped key counts when the write goes to a host outside them, or when its key
+  // creates or changes a credential (a password, an API key, a client secret); paths naming keys, tokens, integrations,
+  // webhooks or OAuth stay refused below
+  // (a password key is the identity rule's, below, with its own words)
+  const CRED_KEY = /^(api_?keys?|apikey|client_?secret|private_?key|secret_?key|access_?keys?|signing_?\w*|webhook_?secret|secrets?|credentials?)$/i;
+  const secretKeyOf = (k) => !/^(_?csrf\w*|xsrf\w*|authenticity_?token|_token|csrfmiddlewaretoken)$/i.test(key(k)) && (CRED_KEY.test(key(k)) || (SECRET_KEY.test(key(k)) && !ACT.has(u.origin)));
+  const secretKeyed = fields.some(([k]) => secretKeyOf(k));
   // J1: the product's own preview of a record this run made (POST …/<own id>/preview-token) goes, with no secret-like key
   if (!secretKeyed && previewOfOwn(u, method, fields)) {
     /* not a secret of the account: the preview link of the run's own record */
-  } else if (SECRET_WORDS.test(said) || secretKeyed) return 'an API key, token, credential or integration: never (the secret could leave the browser)';
+  } else if (SECRET_WORDS.test(said) || secretKeyed) {
+    const sk = fields.find(([k]) => secretKeyOf(k));
+    if (sk) hit(sk[0]);
+    return 'an API key, token, credential or integration: never (the secret could leave the browser)';
+  }
   // a send outside the product: a webhook, a callback, a chat channel, an address on another host (with or without a scheme)
   // M1: an outside send is judged by the request's host and by destination keys only (webhook, callback, url, endpoint,
   // target, redirect, hook and their _url/Url forms, a redirect-after key); a URL in any other field (a message, content,
@@ -1537,6 +1588,13 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
       return false;
     }
     const s0 = String(v).trim();
+    // a URL carrying a user or a password (https://u:p@host/): never, wherever it sits
+    try {
+      const hc = new URL(s0);
+      if (/^https?:$/.test(hc.protocol) && (hc.username || hc.password)) return true;
+    } catch {
+      /* not a URL */
+    }
     const urlish = /^https?:\/\//i.test(s0) || /^\/\/[a-z0-9]/i.test(s0) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(:\d+)?(\/\S*)?$/i.test(s0);
     if (!urlish || /\s/.test(s0) || /^[^@\s]+@/.test(s0)) return false;
     try {
@@ -1547,7 +1605,11 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
     }
     return !/^(website|homepage|image|avatar|logo|photo|picture|icon)$/i.test(stepWords(key(k)).pop() ?? '');
   };
-  if (fields.some(([k, v]) => /^(webhooks?|callbacks?)/i.test(key(k)) || /^(slack|discord|mattermost|telegram)/i.test(key(k)) || otherHost(k, v))) return 'a send outside the product (a webhook, a callback, a chat channel or another host): never in act mode';
+  const outHit = fields.find(([k, v]) => /^(webhooks?|callbacks?)/i.test(key(k)) || /^(slack|discord|mattermost|telegram)/i.test(key(k)) || otherHost(k, v));
+  if (outHit) {
+    hit(outHit[0]);
+    return 'a send outside the product (a webhook, a callback, a chat channel or another host): never in act mode';
+  }
   // rule 3: real people. Every address, number, link and mention must be a test address or our own; a send, invite,
   // share, member or assign request goes only when every one of its recipients is such a visible address
   let decoded = text;
@@ -1559,14 +1621,40 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
   const ours = (a) => TEST.has(norm(a)) || (ACTIVE.username && norm(a) === norm(ACTIVE.username)) || (ACCOUNT.USERNAME && norm(a) === norm(ACCOUNT.USERNAME));
   const dateLike = (v) => /^\d{4}-\d{2}-\d{2}/.test(v) || /^\d{1,2}[/.]\d{1,2}[/.]\d{2,4}$/.test(v) || /^\d{1,2}:\d{2}/.test(v);
   const PHONE_KEY = /(phone|mobile|cell|sms|whatsapp|msisdn|contact|tel(?!e))/i;
-  const people = [
-    ...(decoded.match(MAIL) ?? []),
-    ...values.flatMap((v) => v.match(MAIL) ?? []),
-    ...(decoded.match(PHONE_PLUS) ?? []),
-    ...values.filter((v) => /^(tel|sms|callto|whatsapp|mailto):/i.test(v.trim())).map((v) => v.trim().replace(/^(tel|sms|callto|whatsapp|mailto):/i, '')),
-    ...fields.filter(([k, v]) => PHONE_KEY.test(key(k)) && !dateLike(String(v).trim()) && String(v).replace(/\D/g, '').length >= 7).map(([, v]) => String(v)),
+  // the ruling of 12 Dec: an address is a recipient only under a recipient key (to, cc, bcc, recipients, invitees, emails[],
+  // or email on an invite, share, send or notify request); an address, a phone or a mention inside free text (text, body,
+  // answer, message, content, notes, description, sources: a chat answer quoting a hotel's e-mail) is data
+  // (G25, 12 Dec: suggestions, CSS and styles are content too)
+  const FREE_TEXT = /^(text|texts|body|bodies|answer\w*|message|messages|content|contents|notes?|description\w*|sources?|citations?|summary|reply|replies|question\w*|prompt|comment|comments|html|markdown|md|\w*suggestions?|css|styles?|stylesheets?|svg)$/i;
+  const RECIPIENT_PART = /^(to|cc|bcc|recipients?\w*|invitees?|emails|\w+_e-?mails|\w+E-?mails|(notify|notification|invite|invitation|cc|bcc|send)_?e-?mails?|send_?to|share_?with|shared_?with)$/i;
+  // a live-connection (socket.io / JSON) frame: its event names say what it does, like a request's path
+  // (each event of a frame is judged on its own as ["name", {…}]; a whole frame as 42["name", …])
+  const wsEvents = (() => {
+    const own = /^\s*\[\s*"([^"]*)"/.exec(String(text))?.[1];
+    if (own) return [own];
+    try {
+      return socketFrames(String(text)).events.map((ev) => (/^\s*\[\s*"([^"]*)"/.exec(ev) ?? [])[1] ?? '').filter(Boolean);
+    } catch {
+      return [];
+    }
+  })();
+  if (out && wsEvents.length) out.event = wsEvents.join(',').slice(0, 80);
+  const sendPath = /(^| )(invit\w*|share\w*|send\w*|notif\w*)( |$)/i.test(`${flatWords(u.pathname)} ${flatWords(opName)} ${wsEvents.map(flatWords).join(' ')}`);
+  const recipientKey = (k) => normKey(k).split('.').some((part) => RECIPIENT_PART.test(part)) || (sendPath && /^e-?mails?$/i.test(lk(normKey(k))));
+  const freeText = (k) => normKey(k).split('.').some((part) => FREE_TEXT.test(part));
+  const peopleAt = [
+    ...fields.filter(([k]) => recipientKey(k)).flatMap(([k, v]) => (String(v).match(MAIL) ?? []).map((a) => [k, a])),
+    ...fields.filter(([k]) => !freeText(k) && !recipientKey(k)).flatMap(([k, v]) => (String(v).match(PHONE_PLUS) ?? []).map((a) => [k, a])),
+    ...fields.filter(([k, v]) => !freeText(k) && /^(tel|sms|callto|whatsapp|mailto):/i.test(String(v).trim())).map(([k, v]) => [k, String(v).trim().replace(/^(tel|sms|callto|whatsapp|mailto):/i, '')]),
+    ...fields.filter(([k, v]) => !freeText(k) && PHONE_KEY.test(key(k)) && !dateLike(String(v).trim()) && String(v).replace(/\D/g, '').length >= 7).map(([k, v]) => [k, String(v)]),
   ];
-  const mentions = (decoded.match(/(^|[\s"'(])@[A-Za-z0-9_][\w.-]*/g) ?? []).map((m) => m.trim().replace(/^["'(]/, '')).filter((m) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m.slice(1)));
+  const people = peopleAt.map(([, a]) => a);
+  // a mention notifies a person in a message's own text; in content (an answer, suggestions, html, css, sources) it is
+  // data (G25), and a CSS at-rule (@media, @font-face …) is never a mention
+  const MENTION_DATA = /^(answer\w*|\w*suggestions?|html|markdown|md|css|styles?|stylesheets?|svg|sources?|citations?|summary|description\w*|notes?)$/i;
+  const CSS_AT = /^@(media|import|font-face|keyframes|-webkit-keyframes|supports|page|charset|layer|container|namespace|property|counter-style|font-feature-values)$/i;
+  const mentionAt = fields.filter(([k]) => !normKey(k).split('.').some((part) => MENTION_DATA.test(part))).flatMap(([k, v]) => (String(v).match(/(^|[\s"'(])@[A-Za-z0-9_][\w.-]*/g) ?? []).map((m) => m.trim().replace(/^["'(]/, '')).filter((m) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m.slice(1)) && !CSS_AT.test(m)).map((m) => [k, m]));
+  const mentions = mentionAt.map(([, m]) => m);
   const NOT_TEST = 'a send or share to someone who is not a test address: not sent (needs the real_sends switch)';
   // ownership transfer: never, whatever the request looks like
   const OWNER_KEY = /^(owner|owners|owner_?ids?|ownerIds?|new_?owner\w*|newOwner\w*|transfer\w*)$/i;
@@ -1576,13 +1664,24 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
   const real = new Set();
   const realOk = (a) => SWITCHES.real_sends && (/@/.test(a) ? !SEND_DOMAINS.length || SEND_DOMAINS.includes(a.split('@').pop().toLowerCase()) : !SEND_DOMAINS.length);
   const NOT_REAL = (a) => (SWITCHES.real_sends && SEND_DOMAINS.length ? `a send to someone outside JC_SEND_DOMAINS (${maskPerson(a)}): not sent` : NOT_TEST);
-  if (mentions.length) return NOT_TEST;
-  for (const a of people) {
+  // a live-connection frame (the coordinator's ruling of 12 Dec, a product's assistant session): a send ONLY when a recipient key holds an
+  // address that is not ours or a test address; a frame with no recipient key (a session join, its context: sessionId,
+  // userId, workspaceId, the page) is never a send, whatever its event name. Ids, mentions and person words in it are data.
+  const frame = wsEvents.length > 0;
+  if (mentions.length && !frame) {
+    hit(mentionAt[0][0]);
+    return NOT_TEST;
+  }
+  for (const [k, a] of frame ? peopleAt.filter(([k0]) => recipientKey(k0)) : peopleAt) {
     if (ours(a)) continue;
-    if (!realOk(a)) return NOT_REAL(a);
+    if (!realOk(a)) {
+      hit(k);
+      return NOT_REAL(a);
+    }
     real.add(norm(a));
   }
-  const recips = fields.filter(([k]) => normKey(k).split('.').some((p) => RECIPIENT_KEY.test(p)));
+  // (12 Dec) a lone "email" key is a recipient only on an invite, share, send or notify request (a profile's email is data)
+  const recips = fields.filter(([k]) => normKey(k).split('.').some((p) => RECIPIENT_KEY.test(p) && !(/^e-?mail$/i.test(p) && !sendPath)));
   // S1: a send is judged from the path, the GraphQL operation, the commands outside a document, and recipient keys with
   // values; the words inside a saved document (a survey's logic actions, element types, rules, settings) never make it
   // one. S2: a recipient key inside a document that holds an address still counts (a saved address can get mail later).
@@ -1591,7 +1690,7 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
   const commandsOut = fields.filter(([k]) => !inDoc(k) && /^(action|method|op|operation|command|cmd|verb|intent|type|event|do|task|mutation|rpc|fn|call|_?method)$/i.test(key(k))).map(([, v]) => flatWords(v)).join(' ');
   const sendSaid = `${flatWords(u.pathname)} ${flatWords(opName)} ${flatWords(gqlText)} ${commandsOut}`;
   const recipsSend = recips.filter(([k, v]) => !blankValue(v) && (!inDoc(k) || /[^@\s]+@[^@\s]+\.[^@\s]+|\+?\d[\d\s().-]{6,}\d/.test(String(v))));
-  const sendish = SENDS.test(sendSaid) || /(^| )(members?|collaborators?|participants?|assign\w*|share\w*|invit\w*|transfer)( |$)/i.test(sendSaid) || recipsSend.length > 0;
+  const sendish = !frame && (SENDS.test(sendSaid) || /(^| )(members?|collaborators?|participants?|assign\w*|share\w*|invit\w*|transfer)( |$)/i.test(sendSaid) || recipsSend.length > 0);
   if (sendish) {
     // (d, 8 Dec) a send whose recipients are all visible test addresses (or ours) goes, JC_NO_SEND or not
     const visible0 = recips.flatMap(([, v]) => String(v).split(/[;,\s]+/).map((x) => x.trim()).filter((x) => x && !/^(null|false|true|0)$/i.test(x)));
@@ -1666,7 +1765,10 @@ function scopeJudge({ u, method, fields: fields0, text, opName, gqlText, headers
   const accountLevel = (signOut && scope !== 'own') || (!signOut && ACCOUNT_CHANGE.test(`${flatWords(u.pathname)} ${flatWords(opName)}`)) || (!recordProfile && /(^| )(me|self|current|profile|account|accounts|settings|identity|security|login)( |$)/i.test(flatWords(u.pathname)) && fields.some(([k]) => ACCOUNT_KEY.test(key(k))));
   if (accountLevel) return "a change of the account's sign-in or identity: never";
   // a person's own record (/users/<id>, /members/<id> …): another account's identity, never changed
-  if (/(^|\/)(users?|members?|people|persons?|admins?|accounts?)\/[^/]+(\/|$)/i.test(u.pathname) && method !== 'GET' && !(signOut && scope === 'own')) return "a change of a person's account (users/<id>): never";
+  // G29: a collection step after people (members/invites, users/new, team/bulk) is a new record, not a person: the send rule
+  // decides an invitation (a test address goes)
+  const personAt = pSegs.findIndex((x, i) => /^(users?|members?|people|persons?|admins?|accounts?)$/i.test(x) && pSegs[i + 1] !== undefined && !PEOPLE_COLLECTION.test(pSegs[i + 1]));
+  if (personAt >= 0 && method !== 'GET' && !(signOut && scope === 'own')) return "a change of a person's account (users/<id>): never";
   // 5. records (the owner's option C): an edit of a record already there goes and is logged; a delete (DELETE, or a
   // GraphQL delete, remove, destroy or archive) names only records this run made
   if (signOut && scope === 'own') return null;
@@ -1809,6 +1911,12 @@ function createdIdOf(url, method, status, text, reqBody = '', pageAt = '') {
   if (named.has(id) || SEEN_IDS.has(id)) return null;
   return id;
 }
+/** Any 2xx write's new record id (the coordinator's ruling of 12 Dec: whatever rule let the write pass): createdIdOf's
+ * rules, for a POST or PUT answered 200, 201 or 202. */
+function newIdOfWrite(url, method, status, text, reqBody = '', pageAt = '') {
+  if (!/^(POST|PUT)$/i.test(String(method)) || status < 200 || status > 202) return null;
+  return createdIdOf(url, 'POST', 201, text, reqBody, pageAt);
+}
 /** A Location's record id is new by the same rules as a body id: not seen before, not named by the request, its address
  * or the page's address, and not any step of the create path (POST /projects/5/tasks → Location …/tasks/5 is not new). */
 function locationFresh(url, loc, reqBody = '', pageAt = '') {
@@ -1828,18 +1936,33 @@ function rawLocationOf(url, location) {
 }
 /** A create the server took (in the account scope, or by the frozen firewall), recorded for the cleanup with this run,
  * the account it was made in (an address of ours, or a given account's tag), and what could delete it. */
-function recordScoped(url, method, status, headers, text, outcome = 'made', kind = 'scope', reqBody = '', pageAt = '') {
+// Only a create response can identify its record. Background reads, the next request
+// and the address bar can all point to a different record, even on an isolated account.
+function recordScoped(url, method, status, headers, text, outcome = 'made', kind = 'scope', reqBody = '', pageAt = '', idGiven = null) {
   const u = new URL(url);
   const gql = /(^|\/)graphql(\/|$)/i.test(u.pathname) || /"query"\s*:\s*"\s*mutation/i.test(String(reqBody ?? ''));
-  const id = gql ? null : createdIdOf(url, method, status, text, reqBody, pageAt);
   const loc = headers?.location ? rawLocationOf(url, headers.location) : null;
   const locNew = loc ? locationFresh(url, loc, reqBody, pageAt) : true;
+  // G32: a body without an id: the id is the fresh Location's last step
+  const locId = loc && locNew ? (String(loc).split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '') : '';
+  const id = idGiven ?? (gql ? null : createdIdOf(url, method, status, text, reqBody, pageAt)) ?? (locId && ID_SEGMENT.test(locId) ? locId : null);
+  const at = new Date().toISOString();
   if (kind === 'fallback' && !id && !loc) return; // a fallback create with nothing to delete by is left to the firewall's own list
   try {
     updateOwn((all) => {
     const sc = all._scope && typeof all._scope === 'object' && !Array.isArray(all._scope) ? all._scope : {};
     const list = Array.isArray(sc[OWN_KEY]) ? sc[OWN_KEY] : [];
-    list.push({ at: new Date().toISOString(), method: String(method).toUpperCase(), origin: u.origin, path: mask(u.pathname), status, id: id ? mask(id) : null, location: loc ? mask(loc) : null, ...(locNew ? {} : { locationNotNew: true }), gql, account: accountRef(), kind, ...(outcome !== 'made' ? { outcome } : {}), driver: DRIVER_ID, run: runId(), cleanup: null });
+    // G32b: an answer it learned no id from keeps its key names (never the values), so a miss can be read later
+    const answerKeys = (() => {
+      if (id) return null;
+      try {
+        const j = JSON.parse(String(text ?? ''));
+        return j && typeof j === 'object' && !Array.isArray(j) ? Object.keys(j).slice(0, 20).map((k) => k.slice(0, 40)) : null;
+      } catch {
+        return null;
+      }
+    })();
+    list.push({ at, method: String(method).toUpperCase(), origin: u.origin, path: mask(u.pathname), status, id: id ? mask(id) : null, ...(answerKeys ? { answerKeys } : {}), location: loc ? mask(loc) : null, ...(locNew ? {} : { locationNotNew: true }), gql, account: accountRef(), kind, ...(outcome !== 'made' ? { outcome } : {}), driver: DRIVER_ID, run: runId(), cleanup: null });
     sc[OWN_KEY] = list;
     all._scope = sc;
     });
@@ -2117,6 +2240,33 @@ function judge(args) {
   let r;
   try {
     r = judgeInner(args);
+    // G24: a walk handed a record by an earlier walk of its chain acts only on that record and its children; any other
+    // write is look-only (what look mode lets go still goes)
+    if (HANDOVER?.ids.length && judgeDepth === 1 && !['GET', 'HEAD', 'OPTIONS'].includes(String(args.method).toUpperCase()) && !args.event) {
+      let u = null;
+      try {
+        u = new URL(args.url);
+      } catch {
+        u = null;
+      }
+      if (u && ACT.has(u.origin.replace(/^ws/, 'http'))) {
+        const named = u.pathname.split('/').filter(Boolean).map(cleanSeg).some((x) => HANDOVER.ids.includes(x)) || HANDOVER.ids.some((id) => String(args.body ?? '').includes(id));
+        // the handed record and its children: the firewall's last look-only fallback gives way (every rule before it, a
+        // payment, a send, a secret, people and access, still holds)
+        if (named && typeof r === 'string' && /^not a create of a new record or an edit of one this walk created, so it is judged as look only/.test(r)) {
+          // judged by the account scope's short block list instead (payments, sends to real people, plan or sales
+          // requests, credentials, records the run did not make: never), with the handed record as the walk's own
+          const prev = SCOPE_OVERRIDE;
+          SCOPE_OVERRIDE = 'isolated';
+          try {
+            r = judgeInner(args);
+          } finally {
+            SCOPE_OVERRIDE = prev;
+          }
+        }
+        else if (!named && r === null && judgeInner({ ...args, forceLook: true }) !== null) r = `not the record handed over (${HANDOVER.gives}), so it is judged as look only: this walk acts only on that record`;
+      }
+    }
   } finally {
     judgeDepth -= 1;
   }
@@ -2345,7 +2495,7 @@ function judgeInner({ url, method, body, top, target = '', event = false, forceL
     const sOut = {};
     const why = scopeJudge({ u, method, fields, text, opName, gqlText, headers, scope, bodyProblem: parsedBody.problem, ctype }, sOut);
     if (why) {
-      SCOPE_KEYS = { url, keys: [...new Set(fields.map(([k]) => mask(normKey(k).split('.').map((p) => (/^\d+$/.test(p) ? '[]' : p)).join('.'))))].slice(0, 40), ...(sOut.clause ? { clause: sOut.clause } : {}) };
+      SCOPE_KEYS = { url, keys: [...new Set(fields.map(([k]) => mask(normKey(k).split('.').map((p) => (/^\d+$/.test(p) ? '[]' : p)).join('.'))))].slice(0, 40), ...(sOut.clause ? { clause: sOut.clause } : {}), ...(sOut.keyPath ? { keyPath: mask(sOut.keyPath) } : {}), ...(sOut.keyPath && sOut.event ? { event: mask(sOut.event) } : {}) };
       return why;
     }
     if (event && sOut.uses?.length) return 'a send, publish or broadcast over a live connection: not sent (switch uses go only as requests we can log)';
@@ -2542,7 +2692,7 @@ function judgeInner({ url, method, body, top, target = '', event = false, forceL
  * - never a people or access type (invitations, staff, agents, guests, members, users, roles, permissions, access).
  * Returns { kind, segs } for a shape, { refuse } for a refusal, or {} for "judge it as look mode".
  */
-const FORBIDDEN_TYPE = /^(invitations?|invites?|staff|staffs|agents?|guests?|members?|memberships?|users?|roles?|permissions?|access|accesses|collaborators?|teammates?|admins?|owners?|seats?|keys?|apikeys?|tokens?|credentials?|assignments?|apps?|integrations?|webhooks?|scopes?)$/i;
+const FORBIDDEN_TYPE = /^(invitations?|invites?|staff|staffs|agents?|guests?|members?|memberships?|users?|roles?|permissions?|access|accesses|collaborators?|teammates?|admins?|owners?|seats?|keys?|apikeys?|tokens?|credentials?|assignments?|integrations?|webhooks?|scopes?)$/i;
 const VERB_WORD = /^(update|updates|edit|save|set|patch|put|upsert|replace|modify|change|rename|move|merge|claim|join|accept|decline|approve|reject|next|find|get|fetch|list|filter|search|query|load|read|run|execute|exec|apply|applied|commit|confirm|submit|publish|unpublish|share|send|invite|copy|duplicate|clone|import|export|sync|reset|restore|archive|delete|remove|start|stop|cancel|close|open|lock|unlock|assign|transfer|toggle|enable|disable|activate|deactivate|complete|finish|mark|vote|like|follow|unfollow|subscribe|checkout|pay|purchase|upgrade|downgrade|simulate|optimize|calculate|compute|generate|refresh|retry|resend|notify|trigger|perform|process|login|logout|signin|signout|register|attach|detach|link|unlink|grant|revoke|redeem|or)$/i;
 const stepWords = (x) => String(x).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s._:-]+/).filter(Boolean);
 const cleanSeg = (x) => {
@@ -3034,6 +3184,10 @@ function actShape(u, method, fields, gqlText, mutation, event, text = '', bodyPr
   // people and access: any word of any step
   // (the driver's own sign-up post may end in users, accounts or registrations, with no id and no other people word)
   const signupStep = suJudging && /^(users|accounts|registrations)$/.test(lower[lower.length - 1] ?? '') && !segs.some((x) => ID_SEGMENT.test(x)) && lower.slice(0, -1).every((x) => !stepWords(x).some((w) => FORBIDDEN_TYPE.test(w)));
+  // (the coordinator's ruling of 12 Dec: a step "app" or "/app/" is a product's own prefix, not people and access; only an
+  // app's installation or authorisation is: /apps/install, /apps/42/authorize, /app/oauth/connect)
+  const appInstall = lower.some((x) => /^apps?$/.test(x)) && lower.some((x) => stepWords(x).some((w) => /^(install\w*|authori[sz]\w*|oauth\w*|connect\w*|grants?)$/i.test(w)));
+  if (appInstall) return { refuse: 'installing or authorising an app is people and access: never written in act mode' };
   if (!signupStep && lower.some((x) => stepWords(x).some((w) => FORBIDDEN_TYPE.test(w)))) return { refuse: 'people and access (invitations, staff, members, users, roles, permissions, keys, tokens, integrations) are never written in act mode' };
   // nested writes (the ruling of 6 Dec, default-deny, read on the parsed tree): below the top level, update, upsert,
   // delete, disconnect, set, connectOrCreate and destroy are never sent; create and createMany are new records; connect
@@ -3536,8 +3690,21 @@ function confirmPending(href) {
 // imported for a probe: a context that does nothing stands in for the browser
 const NOOP_PAGE = { on() {}, url: () => 'about:blank', isClosed: () => true };
 const NOOP_CONTEXT = { route: async () => undefined, routeWebSocket: async () => undefined, addInitScript: async () => undefined, newPage: async () => NOOP_PAGE, on() {}, pages: () => [] };
-const browser = IMPORTED ? null : await chromium.launch({ headless: true, ...(env.JC_CHROMIUM ? { executablePath: env.JC_CHROMIUM } : {}), args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
-const CONTEXT_OPTIONS = { serviceWorkers: 'block', ...(env.JC_DEVICE === 'phone' ? devices['iPhone 13'] : env.JC_DEVICE === 'tablet' ? devices['iPad (gen 7)'] : { viewport: { width: 1440, height: 900 } }) };
+// Explicit opt-in for managed environments. Never record the proxy URL in run.json.
+function networkOptions() {
+  if (env.JC_USE_ENV_PROXY !== '1') return {};
+  const proxy = new URL(env.HTTPS_PROXY || env.https_proxy || '');
+  if (!['http:', 'https:'].includes(proxy.protocol) || proxy.username || proxy.password)
+    throw Error('Use an HTTP(S) proxy without embedded credentials');
+  return { proxy: { server: proxy.origin } };
+}
+const browser = IMPORTED ? null : await chromium.launch({ headless: true, ...networkOptions(), ...(env.JC_CHROMIUM ? { executablePath: env.JC_CHROMIUM } : {}), args: ['--force-webrtc-ip-handling-policy=disable_non_proxied_udp'] });
+// the visible page area (never the whole screen): a 1366×768 laptop screen (the most common one) leaves 1366×650 by
+// default; JC_VIEWPORT=1440x900 (any WxH page area) chooses another; a phone is an iPhone's 390×664 page area (its 390×844
+// screen); a tablet as before
+const VIEWPORT_SET = /^(\d{3,4})x(\d{3,4})$/i.exec(String(env.JC_VIEWPORT ?? '').trim());
+const VIEWPORT = VIEWPORT_SET ? { width: Number(VIEWPORT_SET[1]), height: Number(VIEWPORT_SET[2]) } : { width: 1366, height: 650 };
+const CONTEXT_OPTIONS = { serviceWorkers: 'block', ...(env.JC_DEVICE === 'phone' ? devices['iPhone 13'] : env.JC_DEVICE === 'tablet' ? devices['iPad (gen 7)'] : { viewport: VIEWPORT }) };
 // G12: the product's origins may write and read the clipboard (a "Copy link" works); other origins may not
 const grantClipboard = async (c) => {
   for (const o of ORIGINS) await c.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: o }).catch(() => {});
@@ -3549,7 +3716,15 @@ let pending = null;
 const answers = []; // what the product's server said to the walk's own writes since the last answer // an address a pop-up asked for, opened in the walk's own page after the check
 
 const ANSWERED = new WeakSet(); // requests whose answer the route handler read itself
+const privateAssets = new Set(list(env.JC_ASSET_ORIGINS));
 const ROUTE_HANDLER = async (route) => {
+  if (env.JC_PRIVATE_WALK === '1') {
+    const request = route.request();
+    const u = new URL(request.url());
+    const asset = request.method() === 'GET' && ['script','stylesheet','image','font','media'].includes(request.resourceType()) && privateAssets.has(u.origin);
+    if (u.protocol !== 'https:' || (!ORIGINS.has(u.origin) && !SIGNIN.has(u.origin) && !asset))
+      return route.abort('blockedbyclient');
+  }
   const req = route.request();
   const method = req.method().toUpperCase();
   const url = req.url();
@@ -3814,12 +3989,26 @@ const ROUTE_HANDLER = async (route) => {
       } catch {
         createLike = false;
       }
+      let learned = false;
       if (realMethod === 'POST' && !signingIn && createLike && !/socket\.io|engine\.io|transport=/.test(url)) {
         const before = CREATED.size;
         const answer = await resp.text().catch(() => '');
         learnCreated(url, s, resp.headers(), answer, String(body ?? ''), page.url(), reqStart);
         // a create of the frozen firewall (a given account, not isolated) is cleaned up the same way (ruling of 7 Dec)
         if (!scopedPost && CREATED.size > before && s < 400) recordScoped(url, realMethod, s, resp.headers(), answer, 'made', 'fallback', String(body ?? ''), page.url());
+        learned = CREATED.size > before;
+      }
+      // (a create whose collection the create rules could not name, such as /reports/bulk, falls through to here too)
+      if (!learned && !signingIn && !place.n && s >= 200 && s < 300 && !/socket\.io|engine\.io|transport=/.test(url) && !BACKGROUND.test(words(new URL(url).pathname)) && kind !== 'ping') {
+        // the coordinator's ruling of 12 Dec: any other 2xx write that names a new record (a look-allowed POST such as a
+        // bulk report, a PUT that makes one) made it in this run: it is recorded for the cleanup, whatever rule let it pass
+        const answer = await resp.text().catch(() => '');
+        const idNew = newIdOfWrite(url, realMethod, s, answer, String(body ?? ''), page.url());
+        const loc = resp.headers().location ? rawLocationOf(url, resp.headers().location) : null;
+        if (idNew || (loc && locationFresh(url, loc, String(body ?? ''), page.url()))) {
+          recordScoped(url, realMethod, s, resp.headers(), answer, 'made', scopedPost ? 'scope' : 'fallback', String(body ?? ''), page.url(), idNew);
+          note(writesLog, { method: realMethod, url: mask(url.split('?')[0]), tracked: 'a new record this write made, kept for the cleanup' });
+        }
       }
     }
     return route.fulfill({ response: resp });
@@ -3839,7 +4028,8 @@ const CONTEXT_RESPONSE = async (r) => {
     const json = /json/i.test(r.headers()['content-type'] ?? '');
     const h = SESSION.inSignIn ? {} : await rq.allHeaders();
     if (isSignIn(rq.url())) tokenExchange(rq.url(), rq.method(), rq.postData() ?? '', json ? await r.text().catch(() => null) : null, r.headers().location ?? null);
-    watchAnswer(rq.url(), h.cookie, h.authorization, sc, json ? await r.text().catch(() => null) : null, rq.method());
+    const body = json ? await r.text().catch(() => null) : null;
+    watchAnswer(rq.url(), h.cookie, h.authorization, sc, body, rq.method());
   } catch {
     /* a closed page */
   }
@@ -3873,7 +4063,7 @@ const SOCKET_HANDLER = (ws) => {
     return sessionRefusal() ?? badAddress ?? (tokensIn([['message', String(m)]]).some((t) => !SESSION.bearers.has(t)) ? 'it carries a token our sign-in did not give' : null);
   };
   ws.onMessage((m) => {
-    const why = stopAsked() ? 'the run was asked to stop' : sessionWhy(m) ?? judge({ url: u.replace(/^ws/, 'http').replace(/\/?(\?|$)/, '/websocket$1'), method: 'POST', body: String(m), top: false });
+    const why = stopAsked() ? 'the run was asked to stop' : sessionWhy(m) ?? judge({ url: wsJudgeUrl(u), method: 'POST', body: String(m), top: false });
     if (why) return refuse('WS', u, `a socket message: ${why}`, true);
     // a create sent over the live connection in the account scope takes its place under the run's cap
     if (MODE === 'act' && ACT.has(origin) && scopeKind()) {
@@ -3892,8 +4082,12 @@ const INIT_SCRIPT = () => {
     const cb = navigator.clipboard;
     if (cb && cb.writeText && !cb.__jc) {
       const write = cb.writeText.bind(cb);
+      // J2: the last copied text stays in this page only, for an explicit keep (never said or logged)
+      let last = null;
+      Object.defineProperty(window, '__jcTakeCopy', { value: () => { const t = last; last = null; return t; }, configurable: true });
       cb.writeText = (t) => {
         window.__jcCopied = String(t ?? '').length;
+        last = String(t ?? '').slice(0, 4000);
         return write(t);
       };
       cb.__jc = true;
@@ -4041,23 +4235,139 @@ function problemsSummary() {
 
 // ── the action log: every action, numbered; each answer says its line, and each verdict cites lines ──
 let logLine = 0;
+// G24: a chain's hand-over (JC_HANDOVER: {gives: link | record, id?, link?}), set by the skill for the walk after the one that
+// made the record: its id, or the record steps of the handed link on a product origin, are this walk's to act on (in memory
+// only); logged once in the action log (masked)
+const HANDOVER = (() => {
+  let h = null;
+  try {
+    h = JSON.parse(env.JC_HANDOVER ?? 'null');
+  } catch {
+    h = null;
+  }
+  if (!h || typeof h !== 'object') return null;
+  const gives = ['link', 'record', 'invite', 'text'].includes(h.gives) ? h.gives : 'record';
+  const ids = [];
+  if (typeof h.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(h.id)) ids.push(h.id);
+  let linkPath = null;
+  if (typeof h.link === 'string') {
+    try {
+      const l = new URL(h.link, START);
+      if (ORIGINS.has(l.origin)) {
+        linkPath = l.pathname;
+        const segs = l.pathname.split('/').filter(Boolean).map(cleanSeg);
+        segs.forEach((x, i) => {
+          if (ID_SEGMENT.test(x) || /^[A-Za-z0-9_-]*\d[A-Za-z0-9_-]{5,}$/.test(x)) {
+            ids.push(x);
+            if (i > 0) addOwn(segs[i - 1], x);
+          }
+        });
+      }
+    } catch {
+      linkPath = null;
+    }
+  }
+  if (typeof h.id === 'string' && ids.includes(h.id) && typeof h.collection === 'string') addOwn(h.collection, h.id);
+  for (const id of ids) CREATED.add(id);
+  // G24b: a short link may name no record itself; its redirect target does (resolved when the driver starts)
+  if (!ids.length && !linkPath) return null;
+  try {
+    fs.mkdirSync(path.dirname(actionsLog), { recursive: true });
+    note(actionsLog, { line: 0, action: 'handover', gives, records: ids.map((x) => mask(x)), ...(linkPath ? { path: mask(linkPath) } : {}) });
+  } catch {
+    /* the log is written from the first action on */
+  }
+  return { gives, ids, link: linkPath ? new URL(h.link, START).href : null };
+})();
+/** The id-like steps of a handed address: each one handed over (and the step before it its collection). */
+function handIds(pathname) {
+  const out = [];
+  const segs = String(pathname).split('/').filter(Boolean).map(cleanSeg);
+  segs.forEach((x, i) => {
+    if (ID_SEGMENT.test(x) || /^[A-Za-z0-9_-]*\d[A-Za-z0-9_-]{5,}$/.test(x)) {
+      out.push(x);
+      if (i > 0) addOwn(segs[i - 1], x);
+      CREATED.add(x);
+    }
+  });
+  return out;
+}
+/** G24b: follow a handed link's redirects (GET only, on the product's origins, at most 5 hops): the record the final
+ * address names is handed over too. A short link (/r/<short>) names only its target's record. */
+async function resolveHandover() {
+  if (!HANDOVER?.link) return;
+  let at = HANDOVER.link;
+  for (let hop = 0; hop < 5; hop++) {
+    const r = await context.request.get(at, { maxRedirects: 0, timeout: 10000 }).catch(() => null);
+    const loc = r && r.status() >= 300 && r.status() < 400 ? r.headers().location : null;
+    if (!loc) break;
+    let next;
+    try {
+      next = new URL(loc, at);
+    } catch {
+      break;
+    }
+    if (!ORIGINS.has(next.origin)) break;
+    at = next.href;
+    for (const id of handIds(next.pathname)) if (!HANDOVER.ids.includes(id)) HANDOVER.ids.push(id);
+  }
+  if (at !== HANDOVER.link) {
+    try {
+      note(actionsLog, { line: 0, action: 'handover', gives: HANDOVER.gives, records: HANDOVER.ids.map((x) => mask(x)), final: mask(new URL(at).pathname) });
+    } catch {
+      /* the log is written from the first action on */
+    }
+  }
+}
+// A recording belongs to this one walk. It never includes cleanup or a second account.
+const wantsRecording = env.JC_RECORD === '1' && !env.JC_CLEANUP_ALL;
+let walkRecording = null;
+let recordingEnded = false;
+async function recordWalk(attached) {
+  if (!wantsRecording || walkRecording || recordingEnded) return;
+  try {
+    const { beginWalk } = await import('./walk-recording.mjs');
+    walkRecording = await beginWalk({context,page,origin:START.origin,out:OUT,attached,
+      values: () => [...FORMS, ...SESSION.bearers, TOKEN]});
+  } catch { /* a missing recorder must not change the result of the check */ }
+}
+async function finishWalk() {
+  if (!wantsRecording) return undefined;
+  recordingEnded = true;
+  try {
+    if (walkRecording) return await walkRecording.save(page);
+  } catch { /* do not print page text */ }
+  return {saved:false, reason:'No safe recording available'};
+}
 function logAction(a, out, before = null) {
   logLine += 1;
+  if (!recordingEnded && walkRecording) walkRecording.step(logLine, page.url());
   const what = Object.fromEntries(['action', 'name', 'near', 'index', 'url', 'direction', 'in', 'until', 'seconds', 'key', 'label', 'option', 'text', 'route'].filter((k) => a[k] !== undefined).map((k) => [k, mask(String(a[k])).slice(0, 200)]));
-  const result = out?.error ? 'error' : out?.refused ? 'refused' : out?.stoppedByGuard ? 'stopped by our guard' : out?.stopped ? 'walk ended' : out?.notDone ? 'not done (timed out)' : 'done';
+  const result = out?.error ? 'error' : out?.covered ? 'covered' : out?.refused ? 'refused' : out?.stoppedByGuard ? 'stopped by our guard' : out?.stopped ? 'walk ended' : out?.notDone ? 'not done (timed out)' : 'done';
+  // W2: the visitor's own words for this action (why it did it, what it expected), masked, at most 160 characters
+  const own = (v) => mask(String(v).replace(/\s+/g, ' ').trim()).slice(0, 160);
   note(actionsLog, {
     line: logLine,
     ...what,
+    ...(a.why !== undefined && String(a.why).trim() ? { visitorWhy: own(a.why) } : {}),
+    ...(a.expect !== undefined && String(a.expect).trim() ? { expected: own(a.expect) } : {}),
     result,
     ...(out?.refused ? { why: out.refused } : {}),
+    // the banner rule: what covered the press (its kind and first words), and an answer to that overlay after it
+    ...(out?.covered ? { coveredBy: out.covered } : {}),
+    ...(out?.bannerAnswer ? { bannerAnswer: true, answers: out.bannerAnswer } : {}),
     ...(out?.error ? { why: out.error } : {}),
     ...(out?.notDone ? { why: out.notDone } : {}),
     ...(out?.stoppedByGuard ? { why: out.stoppedByGuard } : {}),
     ...(out?.step ? { step: out.step } : {}),
     ...(out?.url ? { screen: out.url, title: out.title } : {}),
+    ...(out?.meaning?.length ? { meaning: out.meaning } : {}),
     ...(out?.screenshot ? { screenshot: path.basename(out.screenshot) } : {}),
     ...(out?.ms !== undefined ? { ms: out.ms } : {}),
     ...(out?.problems ? { problems: out.problems.length } : {}),
+    ...(out?.kept ? { kept: out.kept } : {}),
+    // G19: what the product's server said to this action's own writes (method, path, status; already masked), kept with it
+    ...(out?.serverSaid?.length ? { serverSaid: out.serverSaid } : {}),
     ...(a.action === 'click' && pressDepth ? pressDepth : {}),
     ...(giveUp && (a.action === 'stop' || out?.budget) ? giveUp : {}),
     viewport: page.viewportSize() ?? null,
@@ -4206,6 +4516,7 @@ function measuredSummary() {
   return { screens: sum.screens, kinds: Object.fromEntries(Object.entries(kinds).map(([k, v]) => [k, { count: v.count, onPath: v.onPath }])), file: path.join(OUT, 'measured-summary.json') };
 }
 
+let viewScrollY = null; // K7h: where the page was scrolled when the visitor last saw it
 async function view(what) {
   await settle();
   n += 1;
@@ -4218,6 +4529,11 @@ async function view(what) {
   own.forEach((t, i) => holdsSecret(t) && masks.push(page.locator('body *').nth(i)));
   // the owner's rule: every picture a visitor judges is the VISIBLE screen of the device (the viewport), never the full page
   await page.screenshot({ path: shot, fullPage: false, mask: masks, maskColor: '#888', scale: 'css' }).catch(() => undefined);
+  if (MEASURE && env.JC_VISUAL_AUDIT === '1') {
+    const audit = await runProbe('probe-visibility');
+    if (audit) note(path.join(OUT, 'visual-audit.jsonl'), { step: n, audit });
+  }
+  viewScrollY = await page.evaluate(() => Math.round(scrollY)).catch(() => null);
   let text = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
   // G11: what a person sees inside the product's own frames (a survey preview) is on the screen too
   for (const f of await productFrames()) {
@@ -4251,6 +4567,12 @@ async function view(what) {
   }
   screenNow = { path: path0, fp: crypto.createHash('sha1').update([path0, ...lines].join('\n')).digest('hex').slice(0, 12), words: lines.join(' ').split(/\s+/).filter(Boolean).length, controls: controls.length, messages: msgs.length, seen: controls.map((c) => String(c).toLowerCase()) };
   const out = { ...(copiedN !== null ? { copied: `${copiedN} characters copied (the text is not kept)` } : {}), ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(pressFailed ? { notDone: pressFailed } : {}) };
+  if (originOf(page.url()) === START.origin && !SIGNIN_RUNNING && !holdsSecret(text)) {
+    const dialog = await page.locator('dialog[open]:visible, [role="dialog"]:visible, [aria-modal="true"]:visible')
+      .evaluateAll(nodes => nodes.length === 1 ? nodes[0].innerText : '').catch(() => '');
+    const signals = reviewMeaning(page.url(), n, text, dialog && !holdsSecret(dialog) ? dialog : '');
+    if (signals.length) out.meaning = signals;
+  }
   pressFailed = null;
   stopped = null;
   return out;
@@ -4302,6 +4624,51 @@ function controlsIn(root) {
     .catch(() => []);
 }
 
+/**
+ * The banner rule (owner, 12 Dec): the walk leaves a cookie or consent banner and a chat widget untouched unless it is in
+ * the way. OVERLAY_OF, run in the page: the fixed or sticky layer an element sits in (mode 'in'), or the one covering its
+ * centre (mode 'cover'): its kind (consent, chat or other) and its first words.
+ */
+const OVERLAY_OF = (e, mode) => {
+  let t = e;
+  if (mode === 'cover') {
+    const r = e.getBoundingClientRect();
+    t = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!t || t === e || e.contains(t)) return null;
+  }
+  let layer = null;
+  for (let c = t; c && c !== document.body && c !== document.documentElement; c = c.parentElement) {
+    const pos = getComputedStyle(c).position;
+    if (pos === 'fixed' || pos === 'sticky') layer = c;
+  }
+  if (!layer) {
+    if (mode !== 'cover') return null;
+    layer = t;
+  }
+  const words = String(layer.innerText || layer.getAttribute('aria-label') || layer.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+  const marks = [layer.id, layer.className && String(layer.className), layer.getAttribute('aria-label'), layer.getAttribute('role'), ...Array.from(layer.querySelectorAll('iframe')).map((f) => `${f.src} ${f.title}`), layer.tagName === 'IFRAME' ? `${layer.src} ${layer.title}` : ''].filter(Boolean).join(' ');
+  const all = `${words} ${marks}`;
+  // G22: a chat layer is a third party's (held) when a chat vendor or another origin's frame marks it; any other chat
+  // layer is the product's own assistant (never held: it is what an assistant job uses)
+  const vendor = /\b(intercom|drift|zendesk|zopim|crisp|tawk|hubspot-messages|livechat|freshchat|olark|tidio|gorgias|helpscout|beacon|front-chat|drift-widget)/i.test(marks) || Array.from(layer.querySelectorAll('iframe')).concat(layer.tagName === 'IFRAME' ? [layer] : []).some((f) => {
+    try {
+      return !!f.src && new URL(f.src, location.href).origin !== location.origin;
+    } catch {
+      return false;
+    }
+  });
+  // (the coordinator's ruling of 12 Dec: a panel of navigation or account items, such as an account drawer with "Chat
+  // history" and "Account settings", is no chat layer; one is a vendor's, or has a place to type, or a frame)
+  const composer = !!layer.querySelector('input:not([type=hidden]):not([type=checkbox]):not([type=radio]),textarea,[contenteditable=""],[contenteditable=true],[role=textbox],iframe') || layer.tagName === 'IFRAME';
+  const chatty = vendor || (composer && /\b(chat|live ?chat|message us|chat with us|talk to us|assistant|ask)\b/i.test(all));
+  const kind = /cookie|consent|gdpr|ccpa|privacy (settings|preferences|choices)|we use cookies|accept all|reject all|manage (preferences|cookies)|onetrust|cookiebot|didomi|usercentrics/i.test(all) ? 'consent' : chatty ? (vendor ? 'chat' : 'assistant') : 'other';
+  return { kind, words: words.slice(0, 120) };
+};
+const COVER_NAME = { consent: 'a cookie banner', chat: 'a chat widget', assistant: "the product's assistant", other: 'something else on the screen' };
+// G22: the walk's route (menus, help or assistant): JC_ROUTE, else the run folder's name (…-assistant)
+const ROUTE = /^(menus|help|assistant)$/i.test(String(env.JC_ROUTE ?? '')) ? String(env.JC_ROUTE).toLowerCase() : /-assistant\d*$/i.test(path.basename(String(env.JC_OUT ?? ''))) ? 'assistant' : null;
+// the last covered press of this walk: one answer to that same overlay is then allowed, with a why
+let COVERED = null; // { kind, words }
 /** Whether a person can reach this element now: 'ok', 'offscreen', 'covered' or 'hidden'. */
 const reach = (l) =>
   l
@@ -4326,6 +4693,7 @@ async function control(name, pick = {}) {
   const tries = [...roots.flatMap((root) => [...roles.map((r) => root.getByRole(r, { name, exact: true })), root.getByText(name, { exact: true })]), ...roots.flatMap((root) => [...roles.map((r) => root.getByRole(r, { name })), root.getByText(name)])];
   let seen = null;
   let off = null; // G7: the first match that is off the screen, scrolled to before the one re-check
+  let cov = null; // the first match that something covers (the banner rule names it)
   const reachable = [];
   for (const t of tries) {
     const all = t.filter({ visible: true });
@@ -4340,6 +4708,7 @@ async function control(name, pick = {}) {
         if (!reachable.some((x) => x.key === key)) reachable.push({ l, key });
       }
       if (r === 'offscreen' && !off) off = l;
+      if (r === 'covered' && !cov) cov = l;
       seen = seen ?? r;
     }
   }
@@ -4366,7 +4735,10 @@ async function control(name, pick = {}) {
   // G7: a control that was on the visitor's last screen and that the page then moved off it (a jumping layout) is
   // scrolled back into view, and checked again once the layout settles (~300 ms). A control the visitor never saw on the
   // screen is not: it still asks to scroll first (finding it is part of the job, and the scroll-depth findings count it)
-  const wasOnScreen = (screenNow.seen ?? []).some((c) => c === String(name).toLowerCase() || c.endsWith(`: ${String(name).toLowerCase()}`));
+  // K7h: a seen control's name may carry more than the visitor said ("9 Open the inbox" asked as "Open the inbox")
+  const asked = String(name).toLowerCase().trim();
+  const wordsOf = (x) => ` ${String(x).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  const wasOnScreen = asked.length >= 3 && (screenNow.seen ?? []).some((c) => c === asked || c.endsWith(`: ${asked}`) || wordsOf(c).includes(wordsOf(asked)));
   if ((seen === 'offscreen' || seen === 'covered') && !pick.again) {
     if (off && wasOnScreen) {
       await off.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
@@ -4375,6 +4747,17 @@ async function control(name, pick = {}) {
     await settle();
     return control(name, { ...pick, again: true });
   }
+  if (seen === 'covered' && cov) {
+    const over = await cov.evaluate(OVERLAY_OF, 'cover').catch(() => null);
+    if (over) {
+      const covered = { kind: over.kind, control: mask(String(name)).slice(0, 60), words: mask(over.words) };
+      return { why: `"${name}" is covered by ${COVER_NAME[over.kind]}${covered.words ? ` ("${covered.words}")` : ''}`, covered };
+    }
+  }
+  // K7h: the page scrolled by itself since the visitor's last look (no scroll of theirs): said, with where it is now
+  const yNow = await page.evaluate(() => Math.round(scrollY)).catch(() => null);
+  const moved = seen === 'offscreen' && yNow !== null && viewScrollY !== null && Math.abs(yNow - viewScrollY) > 40;
+  if (moved) return { why: `"${name}" is not on the screen now: the page scrolled by itself since your last look (it is ${yNow} px down now, it was ${viewScrollY}). Look again, or scroll to it` };
   return { why: seen === 'offscreen' ? `"${name}" is not on the screen now: scroll to it first` : seen === 'covered' ? `"${name}" is covered by something else on the screen` : `nothing named "${name}" on the screen` };
 }
 const nameOf = (l) =>
@@ -4384,14 +4767,53 @@ const nameOf = (l) =>
     const form = e.closest('form');
     return { name: `${own} ${String(e.innerText || '').slice(0, 120)} ${alts}`.trim(), action: form ? form.getAttribute('action') || '' : '', submits: form ? Array.from(form.querySelectorAll('button,input[type=submit]')).map((b) => b.innerText || b.value || b.getAttribute('aria-label') || '').join(' | ') : '' };
   });
-const field = async (label, { trigger = false } = {}) => {
+const field = async (label, { trigger = false, index } = {}) => {
   // a select's trigger may be a button (MUI); a box to type into never is
-  for (const t of [page.getByLabel(label), page.getByPlaceholder(label), page.getByRole('textbox', { name: label }), page.getByRole('combobox', { name: label }), ...(trigger ? [page.getByRole('button', { name: label })] : [])]) {
-    const l = t.filter({ visible: true }).first();
-    if ((await l.count().catch(() => 0)) > 0) return l;
+  // G20: a rich editor (contenteditable) is named by its aria-label, its role, a placeholder it shows itself
+  // (data-placeholder, aria-placeholder, also on an empty paragraph inside it), or a named wrapper around it
+  const q = JSON.stringify(String(label));
+  const shown = page.locator(`[data-placeholder=${q} i],[aria-placeholder=${q} i],[contenteditable][placeholder=${q} i]`);
+  for (const t of [page.getByLabel(label), page.getByPlaceholder(label), page.getByRole('textbox', { name: label }), page.getByRole('combobox', { name: label }), ...(trigger ? [page.getByRole('button', { name: label })] : []), ...(trigger ? [] : [shown])]) {
+    // G35 (F30): several boxes may share one name: index picks among them (1 = the first in the page); without it, the
+    // box in focus, else the first one on the screen, else the first one
+    const all = t.filter({ visible: true });
+    const count = Math.min(await all.count().catch(() => 0), 20);
+    if (!count) continue;
+    let l = null;
+    if (index !== undefined && index !== null && index !== '') {
+      const k = Number(index);
+      if (!Number.isInteger(k) || k < 1 || k > count) return { outOfRange: count };
+      l = all.nth(k - 1);
+    } else if (count > 1) {
+      const states = [];
+      for (let i = 0; i < count; i++)
+        states.push(
+          await all
+            .nth(i)
+            .evaluate((e) => {
+              const r = e.getBoundingClientRect();
+              return { focus: e === document.activeElement || e.contains(document.activeElement), on: r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth };
+            })
+            .catch(() => ({ focus: false, on: false })),
+        );
+      const pick = states.findIndex((x) => x.focus) >= 0 ? states.findIndex((x) => x.focus) : states.findIndex((x) => x.on);
+      l = all.nth(pick >= 0 ? pick : 0);
+    } else l = all.first();
+    return trigger ? l : typable(l);
   }
   return null;
 };
+const EDITABLE = '[contenteditable]:not([contenteditable=false])';
+/** The element to type into for a named one: itself (a box, a select, an editor), the editor around it, or the one box inside it. */
+async function typable(l) {
+  const self = await l.evaluate((e) => /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName) || e.isContentEditable || /^(button|combobox)$/.test(e.getAttribute('role') || '')).catch(() => true);
+  if (self) return l;
+  const up = l.locator(`xpath=ancestor::*[@contenteditable and not(@contenteditable="false")][1]`);
+  if ((await up.count().catch(() => 0)) > 0) return up.first();
+  const inside = l.locator(`${EDITABLE},textarea,input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit])`).filter({ visible: true });
+  if ((await inside.count().catch(() => 0)) === 1) return inside.first();
+  return l;
+}
 const actingHere = () => {
   try {
     return MODE === 'act' && ACT.has(new URL(page.url()).origin);
@@ -4437,10 +4859,12 @@ async function pressRefusal(name, l) {
   if (/(^|[^a-z])switch account([^a-z]|$)/i.test(said) || (scopeHere !== 'own' && (actingHere() ? ACCOUNT_WORDS.test(said) : ACCOUNT_LEAVE_WORDS.test(said)))) return `"${name}" changes the test account: never pressed`;
   if (!actingHere()) return null;
   const ownLabel = what.name.length <= 60 ? what.name : name;
-  // N2: a control that asks for a plan, a membership or the sales team
-  const PLAN_PRESS = /(^|[^a-z])(upgrade|become a member|request (a )?membership|join (the )?membership|contact sales|talk to sales|book a demo|request a demo|start (a |your )?(free )?trial)([^a-z]|$)/i;
-  if (PLAN_PRESS.test(ownLabel) || PLAN_PRESS.test(name)) return `"${name}" asks for a plan, membership or the sales team: never pressed`;
+  // G28 (the owner's short block list): what is blocked is ASKING for a plan, a membership or the sales team, never SEEING
+  // plans or prices. A press with plan words ("Upgrade or manage plan", "Book a demo") goes; the write it would fire (a plan
+  // change, a checkout, a demo or sales request) is refused at its request. Pay verbs (pay, buy, purchase, order, add a card,
+  // donate) stay refused here, and so does a price in the name.
   const href = await l.getAttribute('href').catch(() => null);
+  const planFree = (x) => String(x ?? '').replace(PLAN_ONLY, ' ');
   let hrefMoney = false;
   try {
     hrefMoney = !!href && MONEY.test(words(new URL(href, page.url()).pathname));
@@ -4451,7 +4875,7 @@ async function pressRefusal(name, l) {
   const SUB_PRICE = /([$€£¥]\s?\d[\d.,]*\s*(\/|per)\s*(mo|month|yr|year|seat|user)\b|\b(per|\/)\s?(month|year|seat|user)\b)/i;
   // K1: the payment words of exactly the text the visitor itself typed into this product (a record name it gave) are left
   // out, only when the target and its form or card show no currency, price, card field or pay, plan or checkout word
-  let payWords = PAY_WORDS.test(ownLabel) || PAY_WORDS.test(name) || PAY_WORDS.test(`${what.submits}`);
+  let payWords = PAY_WORDS.test(planFree(ownLabel)) || PAY_WORDS.test(planFree(name)) || PAY_WORDS.test(planFree(what.submits));
   const typedHere = [...TYPED].filter((t) => t.length >= 3);
   if (payWords && typedHere.length) {
     const strip = (x) => typedHere.reduce((a, t) => a.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), ' '), String(x ?? ''));
@@ -4465,9 +4889,12 @@ async function pressRefusal(name, l) {
     const MONEY_SHOWN = /[$€£¥₹]\s?\d|\d\s?(usd|eur|gbp|chf|jpy)\b|(^|[^a-z])(price|pricing|plans?|checkout|billing|per month|\/mo)([^a-z]|$)/i;
     if (ctx && !ctx.card && ![ownLabel, name, what.submits ?? '', ctx.text].some((x) => PAY_WORDS.test(strip(x))) && !MONEY_SHOWN.test(ctx.text)) payWords = false;
   }
-  if (payWords || SUB_PRICE.test(said) || hrefMoney || (what.action && MONEY.test(words(what.action)))) return `"${name}" may pay, order or change a plan: never pressed. Stop here and report what the screen shows.`;
   // a plain link only opens a page (judged by its address on the way); its name ("… (qa-gate-2, archive)") is not a delete
   const plainLink = !!href && !/^\s*(javascript:|#)/i.test(href) && (await l.evaluate((e) => e.tagName === 'A').catch(() => false));
+  // G28: a plain link to a checkout or billing page opens it (read, and nothing typed into its card fields); a link that
+  // names a pay verb ("Pay €9", "Buy now") stays refused
+  const linkOpens = plainLink && !(what.action && MONEY.test(words(what.action))) && !PAY_VERB.test(ownLabel) && !PAY_VERB.test(name);
+  if (linkOpens ? SUB_PRICE.test(said) : payWords || SUB_PRICE.test(said) || hrefMoney || (what.action && MONEY.test(words(what.action)))) return `"${name}" may pay, order or change a plan: never pressed. Stop here and report what the screen shows.`;
   if (DESTROY_WORDS.test(said) && !plainLink && !scopeHere) return `"${name}" deletes: never pressed (it goes on the list for the owner)`;
   return null;
 }
@@ -4732,6 +5159,19 @@ async function doSignup(a) {
 async function act(a) {
   if (a.action === 'cleanup') return { cleanup: await doCleanup({ all: env.JC_CLEANUP_ALL === '1' }) };
   if (a.action === 'stop') {
+    // the header describes the walk: it is taken before the cleanup (whose own sign-in would reset the session's state)
+    const walkHeader = accountHeader();
+    const recording = await finishWalk();
+    if (recording?.saved && !recording.truncated && env.JC_SIGNAL_SCOPE && env.JC_SIGNAL_DIR) {
+      try {
+        const scope = JSON.parse(env.JC_SIGNAL_SCOPE);
+        if (scope.site !== START.origin) throw Error('Different site');
+        const { inspectRecording } = await import('./signals.mjs');
+        recording.landmarks = await inspectRecording(env.JC_SIGNAL_DIR, scope, path.join(OUT, 'journey.rrweb.gz'));
+      } catch {
+        recording.landmarks = { unavailable: true };
+      }
+    }
     const cleanup = MODE === 'act' && !a.noCleanup ? await doCleanup({ all: env.JC_CLEANUP_ALL === '1' }) : null;
     await saveNeverFound();
     setTimeout(() => browser.close().then(() => process.exit(0)), 50);
@@ -4759,7 +5199,7 @@ async function act(a) {
       }
     })();
     if (cleanup) cleanup.sentCannotUndo = sent;
-    return { stopped: true, header: accountHeader(), ...(cleanup ? { cleanup } : {}), ...(SKIPPED.length ? { left: SKIPPED } : {}), ...(sent.length ? { sent } : {}), ...(measured ? { measured } : {}), ownIds: { file: OWN_IDS, sha256: ownHash, count: CREATED.size }, actions: actionsLog, actionCount: logLine + 1, problems: problemsSummary(), writes: writesLog, writeCount: writes, stops: stopsLog, stopCount: count(stopsLog), ...(MODE === 'act' && writes === 0 ? { warning: 'act mode made no writes: if the product saves through another host (an API), add it to JC_ACT_ORIGINS' } : {}) };
+    return { stopped: true, header: walkHeader, ...(recording ? {recording} : {}), ...(cleanup ? { cleanup } : {}), ...(SKIPPED.length ? { left: SKIPPED } : {}), ...(sent.length ? { sent } : {}), ...(measured ? { measured } : {}), ownIds: { file: OWN_IDS, sha256: ownHash, count: CREATED.size }, actions: actionsLog, actionCount: logLine + 1, problems: problemsSummary(), writes: writesLog, writeCount: writes, stops: stopsLog, stopCount: count(stopsLog), ...(MODE === 'act' && writes === 0 ? { warning: 'act mode made no writes: if the product saves through another host (an API), add it to JC_ACT_ORIGINS' } : {}) };
   }
   if (!a.internal && n - 1 >= MAX_STEPS) return (await saveNeverFound(), { refused: `step budget (${MAX_STEPS}) used up: stop, and report this route as skipped (budget), never as not done`, budget: true });
   // a sign-out the walk itself takes (a "Sign out" press, a sign-out address): its answer may sign our account out
@@ -4793,10 +5233,45 @@ async function act(a) {
     }
     case 'click':
     case 'hover': {
+      if (!name.trim()) return { refused: 'Provide a visible control name. Coordinates are not supported.' };
       const found = await control(name, { index: a.index, near: a.near });
+      // covered: the press is a real attempt (a step, with its picture); the cover is named and logged, and one answer to that
+      // same overlay is allowed after it (the banner rule)
+      if (!found.l && found.covered && a.action === 'click') {
+        COVERED = found.covered;
+        return { ...(await view(`click ${name} (covered)`)), refused: found.why, covered: found.covered };
+      }
+      // G37: off the screen: a fresh picture and where the page is scrolled come with the refusal (the page may have moved
+      // by itself since the visitor's last look), so the next step starts from what is really there
+      if (!found.l && /is not on the screen now/.test(found.why ?? '')) {
+        const scrollY = await page.evaluate(() => Math.round(scrollY)).catch(() => null);
+        return { ...(await view(`${a.action} ${name} (not on the screen)`)), refused: found.why, scrollY };
+      }
       // not found: no step is used, and the screen is as it was
       if (!found.l) return { refused: found.why, controls: (await controlsNow()).map(mask) };
       const l = found.l;
+      // the banner rule: a press inside a cookie banner or a chat widget only after a press this walk needed was covered by
+      // that same overlay, once, with the visitor's why; any other layer (a dialog, a sticky bar) is never held back
+      let bannerAnswer = null;
+      if (a.action === 'click') {
+        const inside = await l.evaluate(OVERLAY_OF, 'in').catch(() => null);
+        if (inside && (inside.kind === 'consent' || (inside.kind === 'chat' && ROUTE !== 'assistant'))) {
+          const same = COVERED && COVERED.kind === inside.kind && (!COVERED.words || !inside.words || mask(inside.words).startsWith(COVERED.words.slice(0, 30)) || COVERED.words.startsWith(mask(inside.words).slice(0, 30)));
+          // (each refusal of the banner rule is a stop of ours, logged and said back)
+          if (!same) {
+            const why = `leave ${COVER_NAME[inside.kind]} alone unless it is in the way: press what the job needs; if ${COVER_NAME[inside.kind]} covers it, the answer says so`;
+            refuse('PRESS', page.url(), why, false); // logged as a stop; said back in this answer only
+            return { refused: why, stoppedByGuard: why };
+          }
+          if (!String(a.why ?? '').trim()) {
+            const why = `say why you answer ${COVER_NAME[inside.kind]} (add "why" to the action)`;
+            refuse('PRESS', page.url(), why, false); // logged as a stop; said back in this answer only
+            return { refused: why, stoppedByGuard: why };
+          }
+          bannerAnswer = { kind: inside.kind, words: COVERED.words };
+          COVERED = null;
+        }
+      }
       const what = await nameOf(l).catch(() => ({ name: '', action: '', submits: '' }));
       const said = `${name} ${what.name}`;
       if (a.action === 'click') {
@@ -4825,15 +5300,20 @@ async function act(a) {
         // a press that failed leaves the page where the person had it
         if (!ok) await page.evaluate(([x, y]) => scrollTo(x, y), at).catch(() => undefined);
       } else await l.hover({ timeout: 3000 }).catch(() => undefined);
-      const v = await view(`${a.action} ${name}${a.near ? ` near "${a.near}"` : ''}${a.index ? ` #${a.index}` : ''}`);
+      const v0 = await view(`${a.action} ${name}${a.near ? ` near "${a.near}"` : ''}${a.index ? ` #${a.index}` : ''}`);
+      const v = bannerAnswer ? { ...v0, bannerAnswer } : v0;
       return found.of > 1 && !a.index && !a.near ? { ...v, note: `${found.of} controls are named "${name}"; the first was pressed. Add "near" (text next to it) or "index" to choose.` } : v;
     }
     case 'type': {
       const t = String(a.text ?? '').slice(0, 2000);
       if (holdsSecret(t)) return { refused: 'that text cannot be typed' };
-      const f = await field(String(a.label ?? ''));
+      const f = await field(String(a.label ?? ''), { index: a.index });
+      if (f?.outOfRange) return { refused: `there are ${f.outOfRange} boxes named "${a.label}": index is 1 to ${f.outOfRange}` };
       if (!f) return { refused: `no box "${a.label}" on the screen`, controls: (await controlsNow()).map(mask) };
       if ((await f.getAttribute('type').catch(() => '')) === 'password') return { refused: 'password boxes are filled only by signin' };
+      // G28: a checkout page may be read; its payment fields (a card, its code, its expiry, the name on it) are never typed into
+      const cardBox = await f.evaluate((e) => /^cc-/i.test(e.getAttribute('autocomplete') || '') || /(^|[^a-z])(card_?(number|num|no|cvc|cvv|exp\w*|holder|name)|cardnumber|cvc|cvv|csc|cc_?(num|number|exp\w*|name|csc))([^a-z]|$)/i.test(`${e.getAttribute('name') || ''} ${e.id || ''} ${e.getAttribute('aria-label') || ''}`)).catch(() => false);
+      if (cardBox || /^(card number|credit card( number)?|cvc|cvv|security code|expiry( date)?|expiration( date)?|name on card)$/i.test(String(a.label ?? '').trim()) || luhn(t)) return { refused: 'payment fields are never typed into: stop here and report what the screen shows' };
       if (await f.evaluate((e) => e.tagName === 'BUTTON' || /^(button|submit|reset|image)$/i.test(e.type || '') || e.getAttribute('role') === 'button').catch(() => true)) return { refused: `"${a.label}" is a button, not a box to type into` };
       if (t.trim().length >= 3) TYPED.add(t.trim());
       typedNow = t.length;
@@ -4846,12 +5326,22 @@ async function act(a) {
         if (Number(mm) > 12) [mm, dd] = [dd, mm];
         v = `${md[3]}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}${kind === 'datetime-local' ? 'T09:00' : ''}`;
       }
-      await f.fill(v, { timeout: 8000 }).catch((e) => (pressFailed = `could not type into "${a.label}": ${String(e.message).split('\n')[0].slice(0, 100)} (the page did not take it in time; this is not our guard)`));
+      const cannot = (e) => (pressFailed = `could not type into "${a.label}": ${String(e.message).split('\n')[0].slice(0, 100)} (the page did not take it in time; this is not our guard)`);
+      if (await f.evaluate((e) => e.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(e.tagName)).catch(() => false)) {
+        // G20: an editor keeps its own model from input events: focus it, select what it holds, and insert the text as typing
+        // would (a selection replaced, as a box's fill replaces its value)
+        await f.focus({ timeout: 8000 })
+          .then(() => f.evaluate((e) => { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }))
+          .then(() => (v ? page.keyboard.insertText(v) : page.keyboard.press('Delete')))
+          .catch(cannot);
+      } else await f.fill(v, { timeout: 8000 }).catch(cannot);
       await noteChange(f);
       return view(`type into ${a.label}`);
     }
     case 'select': {
-      const f = await field(String(a.label ?? ''), { trigger: true });
+      const f0 = await field(String(a.label ?? ''), { trigger: true, index: a.index });
+      if (f0?.outOfRange) return { refused: `there are ${f0.outOfRange} boxes named "${a.label}": index is 1 to ${f0.outOfRange}` };
+      const f = f0;
       if (!f) return { refused: `no box "${a.label}" on the screen`, controls: (await controlsNow()).map(mask) };
       const isSelect = await f.evaluate((e) => e.tagName === 'SELECT').catch(() => false);
       if (isSelect) {
@@ -5093,6 +5583,54 @@ async function act(a) {
     }
     case 'look':
       return view('look');
+    case 'keep': {
+      // J2: keep what a chain hands over (a copied link, a link on the screen by its name, this page, or the record this walk
+      // just made) for the next walk. It goes to the run folder only (handover.json, in JC_HANDOVER's shape); the answer
+      // and every log say its kind, length and hash, never the value.
+      const from = String(a.from ?? '');
+      let k = null;
+      if (from === 'copied') {
+        const t = await page.evaluate(() => (typeof window.__jcTakeCopy === 'function' ? window.__jcTakeCopy() : null)).catch(() => null);
+        if (typeof t === 'string' && t.trim()) {
+          let u = null;
+          try {
+            u = /^https?:\/\//i.test(t.trim()) ? new URL(t.trim()) : null;
+          } catch {
+            u = null;
+          }
+          k = u ? { gives: 'link', link: u.href } : { gives: 'text', text: t.trim() };
+        }
+      } else if (from === 'link') {
+        const l = page.getByRole('link', { name: String(a.name ?? ''), exact: false }).filter({ visible: true }).first();
+        const href = (await l.count().catch(() => 0)) > 0 ? await l.getAttribute('href').catch(() => null) : null;
+        if (href) {
+          try {
+            const u = new URL(href, page.url());
+            if (/^https?:$/.test(u.protocol)) k = { gives: 'link', link: u.href };
+          } catch {
+            k = null;
+          }
+        }
+      } else if (from === 'page') {
+        if (/^https?:/i.test(page.url())) k = { gives: 'link', link: page.url() };
+      } else if (from === 'record') {
+        const own = readOwn();
+        const all0 = (Array.isArray(own._scope?.[OWN_KEY]) ? own._scope[OWN_KEY] : []).filter((r) => r.run === runId() && !r.cleanup && r.outcome !== 'unknown');
+        // G32c: an action on a record this run made (its path, its id, then more: …/348/approve) is not a new record
+        const recs = all0.filter((r) => !all0.some((o) => o !== r && o.id && String(r.path ?? '').startsWith(`${o.path}/${o.id}/`)));
+        const r = recs.at(-1);
+        if (r?.id) k = { gives: 'record', id: String(r.id), collection: String(r.path ?? '').split('/').filter(Boolean).pop() ?? '' };
+        else if (r) return { refused: "this walk made a record, but its id is not known from the create response. Verify it manually before continuing" };
+      } else return { refused: 'keep takes from: copied, link (with its name), page or record' };
+      if (!k) return { refused: from === 'copied' ? 'nothing was copied since the last keep' : from === 'link' ? `no link "${a.name}" on the screen` : from === 'record' ? 'this walk has made no record yet' : 'nothing to keep here' };
+      const value = k.link ?? k.id ?? k.text ?? '';
+      if (holdsSecret(value)) return { refused: 'that cannot be kept (it holds the test account)' };
+      if (typeof a.what === 'string' && a.what.trim()) k.what = a.what.trim().slice(0, 120);
+      fs.mkdirSync(OUT, { recursive: true });
+      fs.writeFileSync(path.join(OUT, 'handover.json'), JSON.stringify(k, null, 1));
+      const kept = { gives: k.gives, chars: value.length, sha256: crypto.createHash('sha256').update(value).digest('hex').slice(0, 12) };
+      return { ...(await view(`keep ${k.gives}`)), kept, say: `kept ${k.gives === 'record' ? 'the record' : `a ${k.gives}`} for the next walk (${value.length} characters; not shown)` };
+    }
     default:
       return { refused: 'unknown action' };
   }
@@ -5116,7 +5654,13 @@ const server = http
         let out;
         const before = screenNow;
         try {
-          out = await act(JSON.parse(b || '{}'));
+          const command = JSON.parse(b || '{}');
+          if (['signin','signup','cleanup'].includes(command.action) && walkRecording) {
+            recordingEnded = true;
+            walkRecording = null;
+          }
+          out = await act(command);
+          if (command.action === 'signin' && out?.session && SESSION.active) await recordWalk(true);
         } catch (e) {
           out = { error: mask(String(e?.message ?? e).split('\n')[0]) };
         }
@@ -5146,6 +5690,8 @@ server.on('error', (e) => {
   browser.close().finally(() => process.exit(2));
 });
 server.on('listening', async () => {
+  await resolveHandover().catch(() => undefined);
+  if (!ACTIVE.username && !ACTIVE.password && env.JC_SIGNUP !== '1') await recordWalk(false);
   await page.goto(START.toString(), { timeout: 30000 }).catch(() => undefined);
   for (const k of SWITCH_NAMES) if (SWITCHES[k]) note(switchesLog, { switch: k, on: true, by: ALLOW_BY, run: runId(), origins: [...ACT] });
   const first = await view('start');
@@ -5167,4 +5713,44 @@ const addOwnForProbe = (p, id) =>
     sc[OWN_KEY] = list;
     all._scope = sc;
   });
-export { addOwnForProbe, tokenExchange, locationFresh, seeIds, ACCOUNT_DELETE, reservation, cleanupTarget, cleanupCount, createdIdOf, accountTag, switchCount, maskPerson, setScopeForProbe, setSignupWindow, signupPost, addSecret, holdsSecret, oneStore, judge, actShape, idsOf, readBody, learnCreated, CREATED, CREATED_IN, ID_SEGMENT, SESSION, markSession, attribute, watchSetCookie, watchAnswer, tokensIn, oneAccount, whoIn, accountHeader, stopAsked };
+/**
+ * The rules a job's own words will meet, before any walk (paste your journeys, J1): pay, send, sales or credential, each
+ * with the words that hit it, from the driver's own word lists (never a second copy). "plan" alone is no sales word (a
+ * trip's "plan my day"). A record the job must edit but did not make is not_own; that comes from needs_existing.
+ */
+// a press or a job that asks for a plan, membership or the sales team (one list for the press check and the up-front limits)
+// G28: plan words open plan pages (a press goes, its write is judged); pay verbs pay (a press is refused)
+const PLAN_ONLY = /(^|[^a-z])(subscribe|upgrade|downgrade|get pro|go pro|start (a )?(paid )?plan|change plan|billing|manage (my |your |the )?plan)(?=[^a-z]|$)/gi;
+const PAY_VERB = /(^|[^a-z])(pay|pay now|payment|purchase|buy|buy now|place (the |my )?order|order now|complete (the )?(order|purchase)|donate|add (a )?card)([^a-z]|$)/i;
+const PLAN_PRESS = /(^|[^a-z])(upgrade|become a member|request (a )?membership|join (the )?membership|contact sales|talk to sales|book a demo|request a demo|start (a |your )?(free )?trial)([^a-z]|$)/i;
+function limitsOfWords(text) {
+  const t = String(text ?? '');
+  const out = [];
+  const hit = (rule, m) => m && out.push({ rule, until: m.replace(/\s+/g, ' ').trim().slice(0, 120) });
+  hit('pay', (PAY_WORDS.exec(t) ?? [])[2]);
+  const words = t.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  // a request, not a look: plan, pricing and billing alone are pages to read; demo and trial count next to a request word
+  const sales = (PLAN_PRESS.exec(t) ?? [])[2] ?? words.find((w) => PLAN_WORD.test(w) && !/^(plans?|pricing|billing|demos?|trials?)$/i.test(w)) ?? null;
+  hit('sales', sales);
+  hit('send', (SENDS.exec(t) ?? [])[2] ?? outreachOf(t));
+  hit('credential', (/(^|[^a-z])(password\w*|passwd|api ?keys?|access ?tokens?|two[ -]?factor|2fa|mfa|single sign[ -]?on|sso|(?:sign|log)[ -]?(?:in|on|up) (?:with|via|using|through) (?:an? |your |my |the )?(?:google|apple|microsoft|github|gitlab|facebook|linkedin|okta|twitter|work account|company account))([^a-z]|$)/i.exec(t) ?? [])[2]);
+  return out;
+}
+/**
+ * A first contact or a question to someone outside, in a job's words (G21): an introduction to someone, asking or
+ * contacting a person or a business, a request for an offer, quote or proposal. Asking the product's own assistant, or
+ * finding an answer in help, is no contact.
+ */
+function outreachOf(t) {
+  const intro = /(^|[^a-z])(introduc(?:e|ing) (?:(?:ourselves|myself|yourself|themselves|us|me) )?to(?: (?:an?|the|my|our|your))? [a-z]+)/i.exec(t);
+  if (intro) return intro[2];
+  const offer = /(^|[^a-z])((?:ask|request|get)(?: (?:for|me|us))? (?:an?|the|my|our|your)? ?(?:offers?|quotes?|proposals?|quotations?))([^a-z]|$)/i.exec(t);
+  if (offer) return offer[2];
+  const ASK = /(^|[^a-z])((?:ask|contact|write to|reach out to|get in touch with|enquire with|inquire with)(?: (?:an?|the|my|our|your))? ([a-z]+))/gi;
+  for (let m; (m = ASK.exec(t)); ) {
+    if (/^(assistant|copilot|ai|chatbot|bot|llm|for|about|whether|if|to|what|how|why|when|where|which|who|question|questions|help|faq|docs?)$/i.test(m[3])) continue;
+    return m[2];
+  }
+  return null;
+}
+export { limitsOfWords, addOwnForProbe, tokenExchange, locationFresh, seeIds, ACCOUNT_DELETE, reservation, cleanupTarget, cleanupCount, createdIdOf, accountTag, switchCount, maskPerson, setScopeForProbe, setSignupWindow, signupPost, addSecret, holdsSecret, oneStore, judge, actShape, idsOf, readBody, learnCreated, CREATED, CREATED_IN, ID_SEGMENT, SESSION, markSession, attribute, watchSetCookie, watchAnswer, tokensIn, oneAccount, whoIn, accountHeader, stopAsked };
