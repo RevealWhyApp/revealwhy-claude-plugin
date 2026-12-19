@@ -23,7 +23,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.21.8";
+export const VERSION = "2.21.9";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -311,7 +311,7 @@ const projectIdInput = z
 type Mode = "free" | "sign_in";
 type Upgrade = { inPlace?: boolean; project: string; scopes: string[] };
 const editHelp = 'If the owner wants to save this journey and editing is missing, call the existing MCP tool sign_in with arguments {"change_access":true,"scopes":["write:jobs"]}. There is no separate change_access tool. Show the clickable link and code immediately. After approval call sign_in_status, verify the product and editing access, then preview again before saving.';
-type Pending = { upgrade?: Upgrade; claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
+type Pending = { staging?: boolean; upgrade?: Upgrade; claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
 let pendingClaim: Pending | null = null;
 
 /**
@@ -327,7 +327,7 @@ function savePending(p: Pending): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { chmodSync(dir, 0o700); } catch { /* a shared parent we do not own: the file itself is still 0600 */ }
     const tmp = `${PENDING_FILE}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ claim_code: p.claimCode, user_code: p.userCode, verify_url: p.verifyUrl, expires_at: p.expiresAt, mode: p.mode, upgrade: p.upgrade, api_url: API_URL }), { mode: 0o600, flag: "w" });
+    writeFileSync(tmp, JSON.stringify({ claim_code: p.claimCode, user_code: p.userCode, verify_url: p.verifyUrl, expires_at: p.expiresAt, mode: p.mode, upgrade: p.upgrade, staging:p.staging, api_url: API_URL }), { mode: 0o600, flag: "w" });
     chmodSync(tmp, 0o600);
     renameSync(tmp, PENDING_FILE);
   } catch (e) {
@@ -345,7 +345,7 @@ function loadPending(now = Date.now()): void {
     const o = JSON.parse(readFileSync(PENDING_FILE, "utf8"));
     const ok = o && typeof o.claim_code === "string" && typeof o.user_code === "string" && typeof o.verify_url === "string"
       && typeof o.expires_at === "number" && (o.mode === "free" || o.mode === "sign_in") && o.api_url === API_URL && o.expires_at > now;
-    if (ok) { pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade }; return; }
+    if (ok) { pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade, staging:o.staging===true }; return; }
   } catch { /* unreadable: removed below */ }
   clearPending();
 }
@@ -439,7 +439,18 @@ function currentAccess(requested: string[] = []) {
     "Use this connection. Do not request another key for the same task.");
 }
 
-async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string, changeAccess = false): Promise<ToolResult> {
+async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string, changeAccess = false, staging = false): Promise<ToolResult> {
+  if (staging) {
+    if (!site || !URL.canParse(site) || new URL(site).protocol !== "https:") return text("Specify the verified HTTPS staging site.",true);
+    site = new URL(site).origin;
+    if (API_KEY && !keyRejected) {
+      const current=savedCredentials();
+      if (!current.project_site || !URL.canParse(current.project_site) || new URL(current.project_site).origin !== site)
+        return text("The existing product does not match this staging site. Check sign_in_status.",true);
+    }
+    scopes=["read:job_check","run:tests","write:job_import","write:jobs","write:accounts","write:setup"];
+    changeAccess=true;
+  }
   let upgrade: Upgrade | undefined;
   if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.length > 0) {
     if (KEY_SOURCE === "env") return text("A configured key cannot be replaced. Use a session without the configured key for browser approval. Do not paste credentials.", true);
@@ -449,14 +460,15 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
     if (!site || !g.project_site || new URL(site).origin === new URL(g.project_site).origin) {
       if (g.project_site && URL.canParse(g.project_site) && new URL(g.project_site).protocol === "https:") site = new URL(g.project_site).origin;
       const prior = (g.scopes ?? []).filter(s => s !== "read:analytics" && s !== "read:findings");
-      if (scopes.every(s => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
+      if ((!staging || prior.includes("run:staging")) && scopes.every(s => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
         return text(currentAccess(scopes));
-      upgrade = { project:g.project_id, scopes:[...new Set([...prior,...scopes])], inPlace:true };
+      upgrade = { project:g.project_id, scopes:[...new Set([...prior,...scopes,...(staging?["run:staging"]:[])])], inPlace:true };
     }
   }
   // A start already waiting: the same link again, rather than a second start (5 an hour per network).
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (!!pendingClaim.staging !== staging) return text("A different approval is pending. Check sign_in_status first.",true);
     if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every(s => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
@@ -483,7 +495,7 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
   }
   let r: Awaited<ReturnType<typeof publicPost>>;
   try {
-    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...(upgrade ? {extend:true,project_id:upgrade.project} : {}), ...(scopes.length ? { scopes } : {}) } : { client: "Claude (MCP)" }, !!upgrade);
+    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...(staging ? {staging_site:site} : {}), ...(upgrade ? {extend:true,project_id:upgrade.project} : {}), ...(scopes.length ? { scopes } : {}) } : { client: "Claude (MCP)" }, !!upgrade);
     if (upgrade && r.status === 200 && r.data?.unchanged && r.data.project_id === upgrade.project &&
         Array.isArray(r.data.scopes) && upgrade.scopes.every(s=>r.data.scopes.includes(s)) && API_KEY) {
       const current=savedCredentials();
@@ -491,6 +503,7 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
         return text("Access already exists. Reload this connection to refresh the permissions.",true);
       return text(currentAccess(scopes));
     }
+    if (staging && r.status!==429 && r.data?.staging_site!==site) return text("Staging actions are unavailable for this product. Check verification, test environment and pause settings. Do not request another key.",true);
     if (upgrade && r.status !== 429 && r.data?.extend !== true)
       return text("Could not extend this connection. The original access is unchanged. Check sign_in_status. Do not start a second login.",true);
   } catch (e) {
@@ -511,7 +524,7 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
     approval.searchParams.set("site",new URL(site).origin);
     r.data.verify_url = approval.href;
   }
-  const made: Pending = { upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
+  const made: Pending = { staging, upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
   savePending(made);
   return presentApproval(made);
 }
@@ -566,6 +579,11 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
+  if (pendingClaim.staging && r.status===200 && (!Array.isArray(r.data?.scopes) || !r.data.scopes.includes("run:staging") ||
+      !URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin!==new URL(pendingClaim.verifyUrl).searchParams.get("site"))) {
+    clearPending();
+    return text("Staging access could not be verified. Check sign_in_status.",true);
+  }
   if (pendingClaim.upgrade?.inPlace && r.status === 200) {
     const {project,scopes}=pendingClaim.upgrade;
     const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
@@ -739,7 +757,7 @@ async function connectionStatus(projectId: string, only?: Provider): Promise<Too
 async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolResult> {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true);
+  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
@@ -780,7 +798,9 @@ async function runFlowTool(tool: FlowTool, args: Record<string, any>): Promise<T
       }
     }
   }
+  const receipt=savedCredentials();
   const ctx: FlowCtx = {
+    staging:receipt.api_key===API_KEY && receipt.project_id===projectId && receipt.scopes?.includes("run:staging") && !(receipt.expires_at && Date.parse(receipt.expires_at)<=Date.now()),
     projectId,
     plans,
     now: () => Date.now(),

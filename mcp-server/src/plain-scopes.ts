@@ -6,6 +6,7 @@ export const PLAIN_SCOPES: Record<string, string> = {
   "read:analytics": "read results",
   "read:findings": "read problems",
   "write:findings": "report fixes",
+  "run:staging": "act on the verified staging site using test inboxes",
   "run:tests": "run tests",
   "write:setup": "set the product up",
   "write:accounts": "make RevealWhy test accounts and add their test logins",

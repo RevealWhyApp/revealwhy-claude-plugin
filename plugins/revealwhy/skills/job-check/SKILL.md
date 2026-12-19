@@ -7,7 +7,7 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 
 ## Check feasibility before requesting access
 
-For protected walks, inspect `find_journeys.hostedBrowser` before any additional approval. Set `requiresSiteWrite:true` on start when the goal requires a change, submission, invitation or reply. The hosted runner is read-only even with full setup and account permissions. Never request another approval to overcome a runner limitation. Catalog saves and evidence uploads are independent and may proceed. Do not provision recipients for a blocked send. Explain which steps remain untested. If mail is redirected, only a message captured for that exact request in an approved test inbox proves delivery to that inbox. A preview link cannot establish delivery. Do not reroute a shared mailbox or use real recipients.
+For protected walks, inspect `find_journeys.hostedBrowser` before any additional approval. For owner-requested end-to-end testing on verified staging, use `sign_in(test_staging:true,site)` once if staging access is missing. Reuse it for all roles. Set `requiresSiteWrite:true` on every walk step including stop for that run. Use the recipient action with a visible field label and approved test role. Default walks stay read-only. Never request another approval to overcome a runner limitation. Catalog saves and evidence uploads are independent and may proceed. Do not provision recipients for a blocked send. Explain which steps remain untested. If mail is redirected, only a message captured for that exact request in an approved test inbox proves delivery to that inbox. A preview link cannot establish delivery. Do not reroute a shared mailbox or use real recipients.
 
 ## One approval for the whole journey
 
