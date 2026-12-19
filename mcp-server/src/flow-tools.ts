@@ -579,13 +579,20 @@ const hostedBrowser = {
 // JC_NO_SEND and has no site-specific create rules. Never infer delivery from a grant.
 const stagingBrowser={
   mode:"staging", stagingApproved:true, canChangeSite:false, canSend:false,
-  guidance:"Staging access is approved. The hosted runner has no approved write route for this site. Inspect the flow with requiresSiteWrite=true on each step including stop. A test address can be filled by role. Report submission and delivery as blocked. Do not reconnect or substitute a preview."
+  guidance:"Staging access is approved. Check journey_readiness for live route availability. Use inspectOnly for separate read-only inspection."
 };
 const work: FlowTool[] = [
   {
+    name:"journey_readiness",title:"Check what can run",scope:"run:tests",write:false,
+    input:{version:z.number().int().positive(),site:z.string().url(),id:journeyId.optional(),offset:z.number().int().nonnegative().optional(),
+      publicOnly:z.boolean().optional(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
+    description:"Check one route and its dependencies or page through the active catalog before starting. Include additional needs from the user's goal. No sessions, mail or changes. Readiness is not a test result. Resolve infrastructure blocks once per product. Keep this plan private from blind visitors.",
+    run:async(a,c)=>fromApi(await c.api(p(c.projectId)+"/jobs/readiness","POST",a))
+  },
+  {
     name:"find_journeys",title:"Find saved journeys without revealing earlier outcomes",scope:"read:job_check",write:false,
     input:{search:z.string().max(120).optional(),role:roleId.optional(),offset:z.number().int().nonnegative().optional()},
-    description:"Check hostedBrowser before requesting permissions or preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
+    description:"Use journey_readiness before preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
     run:async(a,c)=>{
       const r=await (c.raw??c.api)(p(c.projectId)+"/jobs");
       if(!r.ok) return bad(r.error);
@@ -621,7 +628,7 @@ const work: FlowTool[] = [
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
-    input:{requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+    input:{inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
         z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
@@ -631,10 +638,19 @@ const work: FlowTool[] = [
       ])},
     description:"Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
-      if (a.requiresDelivery && a.step.action==="start" && c.staging && !stagingBrowser.canSend)
-        return bad(json({started:false,reason:"delivery_unavailable",hostedBrowser:stagingBrowser,next:"Keep the existing connection. Verify the protected send route and test mailbox routing. Only inspect the UI separately."}));
-      if (a.requiresSiteWrite && !c.staging && a.step.action!=="stop")
-        return bad(json({started:false,reason:"browser_read_only",hostedBrowser,next:"Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate."}));
+      if(a.inspectOnly && (a.requiresSiteWrite||a.requiresDelivery))return bad("Choose inspection or execution for this session.");
+      if(a.step.action==="start" && !a.inspectOnly){
+        const plan=await (c.raw??c.api)(p(c.projectId)+"/jobs/readiness","POST",{
+          id:a.id,site:a.site,version:a.version,publicOnly:a.publicOnly===true,
+          needs:a.requiresDelivery?["delivery"]:a.requiresSiteWrite?["write"]:[]
+        });
+        if(!plan.ok)return bad(plan.error);
+        const row=plan.data?.walks?.find((w:any)=>w.id===a.id&&w.device===a.device);
+        if(!row||plan.data.site!==a.site||plan.data.version!==a.version)
+          return bad("Refresh the journey list and check the exact product and device.");
+        if(row.state!=="ready_to_start")return bad(json({started:false,reason:row.blocks?.includes("delivery_unavailable")?"delivery_unavailable":row.blocks?.[0]??"not_ready",blocks:row.blocks,next:row.next,actions:plan.data.actions}));
+        if(row.required.includes("write")&&!a.requiresSiteWrite)return bad("This goal needs a staging walk. Use requiresSiteWrite on every step, or inspectOnly for separate read-only inspection.");
+      }
       const session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
       const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...(a.requiresSiteWrite?{staging:true}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});

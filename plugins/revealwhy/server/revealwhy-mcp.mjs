@@ -23110,16 +23110,32 @@ var stagingBrowser = {
   stagingApproved: true,
   canChangeSite: false,
   canSend: false,
-  guidance: "Staging access is approved. The hosted runner has no approved write route for this site. Inspect the flow with requiresSiteWrite=true on each step including stop. A test address can be filled by role. Report submission and delivery as blocked. Do not reconnect or substitute a preview."
+  guidance: "Staging access is approved. Check journey_readiness for live route availability. Use inspectOnly for separate read-only inspection."
 };
 var work = [
+  {
+    name: "journey_readiness",
+    title: "Check what can run",
+    scope: "run:tests",
+    write: false,
+    input: {
+      version: external_exports.number().int().positive(),
+      site: external_exports.string().url(),
+      id: journeyId.optional(),
+      offset: external_exports.number().int().nonnegative().optional(),
+      publicOnly: external_exports.boolean().optional(),
+      needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional()
+    },
+    description: "Check one route and its dependencies or page through the active catalog before starting. Include additional needs from the user's goal. No sessions, mail or changes. Readiness is not a test result. Resolve infrastructure blocks once per product. Keep this plan private from blind visitors.",
+    run: async (a, c) => fromApi(await c.api(p(c.projectId) + "/jobs/readiness", "POST", a))
+  },
   {
     name: "find_journeys",
     title: "Find saved journeys without revealing earlier outcomes",
     scope: "read:job_check",
     write: false,
     input: { search: external_exports.string().max(120).optional(), role: roleId.optional(), offset: external_exports.number().int().nonnegative().optional() },
-    description: "Check hostedBrowser before requesting permissions or preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
+    description: "Use journey_readiness before preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
     run: async (a, c) => {
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs");
       if (!r.ok) return bad(r.error);
@@ -23167,6 +23183,7 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
+      inspectOnly: external_exports.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),
       requiresDelivery: external_exports.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),
       requiresSiteWrite: external_exports.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),
       id: journeyId,
@@ -23185,10 +23202,22 @@ var work = [
     },
     description: "Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
-      if (a.requiresDelivery && a.step.action === "start" && c.staging && !stagingBrowser.canSend)
-        return bad(json({ started: false, reason: "delivery_unavailable", hostedBrowser: stagingBrowser, next: "Keep the existing connection. Verify the protected send route and test mailbox routing. Only inspect the UI separately." }));
-      if (a.requiresSiteWrite && !c.staging && a.step.action !== "stop")
-        return bad(json({ started: false, reason: "browser_read_only", hostedBrowser, next: "Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate." }));
+      if (a.inspectOnly && (a.requiresSiteWrite || a.requiresDelivery)) return bad("Choose inspection or execution for this session.");
+      if (a.step.action === "start" && !a.inspectOnly) {
+        const plan = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/readiness", "POST", {
+          id: a.id,
+          site: a.site,
+          version: a.version,
+          publicOnly: a.publicOnly === true,
+          needs: a.requiresDelivery ? ["delivery"] : a.requiresSiteWrite ? ["write"] : []
+        });
+        if (!plan.ok) return bad(plan.error);
+        const row = plan.data?.walks?.find((w) => w.id === a.id && w.device === a.device);
+        if (!row || plan.data.site !== a.site || plan.data.version !== a.version)
+          return bad("Refresh the journey list and check the exact product and device.");
+        if (row.state !== "ready_to_start") return bad(json({ started: false, reason: row.blocks?.includes("delivery_unavailable") ? "delivery_unavailable" : row.blocks?.[0] ?? "not_ready", blocks: row.blocks, next: row.next, actions: plan.data.actions }));
+        if (row.required.includes("write") && !a.requiresSiteWrite) return bad("This goal needs a staging walk. Use requiresSiteWrite on every step, or inspectOnly for separate read-only inspection.");
+      }
       const session = a.step.action === "start" ? randomUUID() : a.session;
       if (!session) return bad("Start a fresh walk first.");
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...a.requiresSiteWrite ? { staging: true } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
@@ -23688,7 +23717,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.11";
+var VERSION = "2.22.0";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
