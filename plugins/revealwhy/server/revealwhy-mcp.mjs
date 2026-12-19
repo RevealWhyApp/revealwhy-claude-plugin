@@ -23105,7 +23105,13 @@ var hostedBrowser = {
   canSend: false,
   guidance: "Protected walks can inspect screens and use stored sign-in only. For full testing on an eligible verified copy use sign_in with test_staging and site once. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
 };
-var stagingBrowser = { mode: "staging", canChangeSite: true, canSend: true, guidance: "Set requiresSiteWrite=true on every step including stop. Use recipient by role for approved test inboxes only. Prove delivery with a matching message." };
+var stagingBrowser = {
+  mode: "staging",
+  stagingApproved: true,
+  canChangeSite: false,
+  canSend: false,
+  guidance: "Staging access is approved. The hosted runner has no approved write route for this site. Inspect the flow with requiresSiteWrite=true on each step including stop. A test address can be filled by role. Report submission and delivery as blocked. Do not reconnect or substitute a preview."
+};
 var work = [
   {
     name: "find_journeys",
@@ -23161,6 +23167,7 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
+      requiresDelivery: external_exports.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),
       requiresSiteWrite: external_exports.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),
       id: journeyId,
       version: external_exports.number().int().positive(),
@@ -23178,6 +23185,8 @@ var work = [
     },
     description: "Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
+      if (a.requiresDelivery && a.step.action === "start" && c.staging && !stagingBrowser.canSend)
+        return bad(json({ started: false, reason: "delivery_unavailable", hostedBrowser: stagingBrowser, next: "Keep the existing connection. Verify the protected send route and test mailbox routing. Only inspect the UI separately." }));
       if (a.requiresSiteWrite && !c.staging && a.step.action !== "stop")
         return bad(json({ started: false, reason: "browser_read_only", hostedBrowser, next: "Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate." }));
       const session = a.step.action === "start" ? randomUUID() : a.session;
@@ -23679,7 +23688,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.10";
+var VERSION = "2.21.11";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
