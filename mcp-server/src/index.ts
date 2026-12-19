@@ -23,7 +23,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.21.7";
+export const VERSION = "2.21.8";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -168,7 +168,7 @@ const walkReasons = new Map<string, string>([
   ["owner_key_required", "Check the connection's read and run permissions."],
   ["invalid_step", "Check the step and the original walk parameters."],
   ["walk_expired", "This browser session ended. Start a fresh attempt and keep the previous one inconclusive."],
-  ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission."],
+  ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission. This browser cannot submit site changes. Do not request more plugin permissions to enable sending."],
   ["runner_unavailable", "The browser service is unavailable. Stop this walk and keep the result inconclusive."],
   ["walk_unavailable", "The browser did not respond. Stop this walk. Do not repeat a submission."],
   ["invalid_frame", "The screen could not be verified. Stop this walk and keep the result inconclusive."],

@@ -568,17 +568,22 @@ const leg = z.object({
   done_when: z.array(short).min(1).max(5), devices: z.array(walkDevice).min(1).max(3),
   chain: z.object({after:journeyId, gives:z.enum(["link","record","invite","text"]), what:short}).strict().optional()
 }).strict();
+// This describes the private walk runner, not the standalone driver or the catalog API.
+const hostedBrowser = {
+  mode: "look", canChangeSite: false, canSend: false,
+  guidance: "Protected walks can inspect screens and use stored sign-in only. No plugin permission unlocks sending or saving on the website. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
+};
 const work: FlowTool[] = [
   {
     name:"find_journeys",title:"Find saved journeys without revealing earlier outcomes",scope:"read:job_check",write:false,
     input:{search:z.string().max(120).optional(),role:roleId.optional(),offset:z.number().int().nonnegative().optional()},
-    description:"Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
+    description:"Check hostedBrowser before requesting permissions or preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
     run:async(a,c)=>{
       const r=await (c.raw??c.api)(p(c.projectId)+"/jobs");
       if(!r.ok) return bad(r.error);
       const q=(a.search??"").toLowerCase(), offset=a.offset??0;
       const matches=(r.data.jobs??[]).filter((j:any)=>!j.archived && (!a.role||j.role===a.role) && (j.id.toLowerCase()===q||j.goal.toLowerCase().includes(q)));
-      return ok(json({version:r.data.version,count:matches.length,nextOffset:matches.length>offset+20?offset+20:null,
+      return ok(json({hostedBrowser,version:r.data.version,count:matches.length,nextOffset:matches.length>offset+20?offset+20:null,
         journeys:matches.slice(offset,offset+20).map((j:any)=>({id:j.id,role:j.role,goal:untrusted(j.goal),devices:j.devices??["computer"],after:j.chain?.after}))}));
     }
   },
@@ -608,15 +613,17 @@ const work: FlowTool[] = [
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
-    input:{id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+    input:{requiresSiteWrite:z.boolean().optional().describe("Set true on start for a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
         z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
         z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"])}).strict(),
         z.object({action:z.literal("type"),label:short,text:z.string().max(400)}).strict()
       ])},
-    description:"Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description:"Read-only protected browser. For goals requiring website changes set requiresSiteWrite=true on start. Additional permissions cannot enable sends. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
+      if (a.step.action==="start" && a.requiresSiteWrite)
+        return bad(json({started:false,reason:"browser_read_only",hostedBrowser,next:"Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate."}));
       const session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
       const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
@@ -629,7 +636,7 @@ const work: FlowTool[] = [
       if(r.data.stopped)return ok("Walk closed.");
       const image=r.data.image;
       if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo")||image.length>8000000)return bad("Missing screen. Stop this walk with session " + session);
-      return {text:json({session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
+      return {text:json({hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
     }
   },
   {

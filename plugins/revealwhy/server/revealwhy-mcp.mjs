@@ -23097,6 +23097,12 @@ var leg = external_exports.object({
   devices: external_exports.array(walkDevice).min(1).max(3),
   chain: external_exports.object({ after: journeyId, gives: external_exports.enum(["link", "record", "invite", "text"]), what: short }).strict().optional()
 }).strict();
+var hostedBrowser = {
+  mode: "look",
+  canChangeSite: false,
+  canSend: false,
+  guidance: "Protected walks can inspect screens and use stored sign-in only. No plugin permission unlocks sending or saving on the website. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
+};
 var work = [
   {
     name: "find_journeys",
@@ -23104,13 +23110,14 @@ var work = [
     scope: "read:job_check",
     write: false,
     input: { search: external_exports.string().max(120).optional(), role: roleId.optional(), offset: external_exports.number().int().nonnegative().optional() },
-    description: "Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
+    description: "Check hostedBrowser before requesting permissions or preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
     run: async (a, c) => {
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs");
       if (!r.ok) return bad(r.error);
       const q = (a.search ?? "").toLowerCase(), offset = a.offset ?? 0;
       const matches = (r.data.jobs ?? []).filter((j) => !j.archived && (!a.role || j.role === a.role) && (j.id.toLowerCase() === q || j.goal.toLowerCase().includes(q)));
       return ok(json({
+        hostedBrowser,
         version: r.data.version,
         count: matches.length,
         nextOffset: matches.length > offset + 20 ? offset + 20 : null,
@@ -23151,6 +23158,7 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
+      requiresSiteWrite: external_exports.boolean().optional().describe("Set true on start for a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),
       id: journeyId,
       version: external_exports.number().int().positive(),
       site: external_exports.string().url(),
@@ -23164,8 +23172,10 @@ var work = [
         external_exports.object({ action: external_exports.literal("type"), label: short, text: external_exports.string().max(400) }).strict()
       ])
     },
-    description: "Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description: "Read-only protected browser. For goals requiring website changes set requiresSiteWrite=true on start. Additional permissions cannot enable sends. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
+      if (a.step.action === "start" && a.requiresSiteWrite)
+        return bad(json({ started: false, reason: "browser_read_only", hostedBrowser, next: "Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate." }));
       const session = a.step.action === "start" ? randomUUID() : a.session;
       if (!session) return bad("Start a fresh walk first.");
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
@@ -23178,7 +23188,7 @@ var work = [
       if (r.data.stopped) return ok("Walk closed.");
       const image = r.data.image;
       if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") || image.length > 8e6) return bad("Missing screen. Stop this walk with session " + session);
-      return { text: json({ session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
+      return { text: json({ hostedBrowser, session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
     }
   },
   {
@@ -23664,7 +23674,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.7";
+var VERSION = "2.21.8";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23762,7 +23772,7 @@ var walkReasons = /* @__PURE__ */ new Map([
   ["owner_key_required", "Check the connection's read and run permissions."],
   ["invalid_step", "Check the step and the original walk parameters."],
   ["walk_expired", "This browser session ended. Start a fresh attempt and keep the previous one inconclusive."],
-  ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission."],
+  ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission. This browser cannot submit site changes. Do not request more plugin permissions to enable sending."],
   ["runner_unavailable", "The browser service is unavailable. Stop this walk and keep the result inconclusive."],
   ["walk_unavailable", "The browser did not respond. Stop this walk. Do not repeat a submission."],
   ["invalid_frame", "The screen could not be verified. Stop this walk and keep the result inconclusive."],

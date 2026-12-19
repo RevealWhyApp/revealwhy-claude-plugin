@@ -5,6 +5,10 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 
 # Job check
 
+## Check feasibility before requesting access
+
+For protected walks, inspect `find_journeys.hostedBrowser` before any additional approval. Set `requiresSiteWrite:true` on start when the goal requires a change, submission, invitation or reply. The hosted runner is read-only even with full setup and account permissions. Never request another approval to overcome a runner limitation. Catalog saves and evidence uploads are independent and may proceed. Do not provision recipients for a blocked send. Explain which steps remain untested. If mail is redirected, only a message captured for that exact request in an approved test inbox proves delivery to that inbox. A preview link cannot establish delivery. Do not reroute a shared mailbox or use real recipients.
+
 ## One approval for the whole journey
 
 If MCP already found saved journeys, do not request another key for the CLI, screenshots or upload. In a private folder run `node <this folder>/connect.mjs reuse --run-site <approved HTTPS origin>`. Confirm the product ID and catalog before continuing, especially when two products share a site. For older grants, null means unknown. Never infer missing permission from null. Use the approved host as --product if the older grant lacks a name. Never read or print credential files. Site-wide recording is a separate permission and is not required for screenshots.
