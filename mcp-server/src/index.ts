@@ -20,10 +20,10 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSy
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./catalog.js";
-import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
+import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.21.6";
+export const VERSION = "2.21.7";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -309,7 +309,7 @@ const projectIdInput = z
 // sign_in / sign_in_status (spec 19.129) are the same flow for an EXISTING account: mode "sign_in", the person picks
 // their product and ticks what the assistant may do. Only one start waits at a time, whichever kind.
 type Mode = "free" | "sign_in";
-type Upgrade = { project: string; scopes: string[] };
+type Upgrade = { inPlace?: boolean; project: string; scopes: string[] };
 const editHelp = 'If the owner wants to save this journey and editing is missing, call the existing MCP tool sign_in with arguments {"change_access":true,"scopes":["write:jobs"]}. There is no separate change_access tool. Show the clickable link and code immediately. After approval call sign_in_status, verify the product and editing access, then preview again before saving.';
 type Pending = { upgrade?: Upgrade; claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
 let pendingClaim: Pending | null = null;
@@ -350,10 +350,11 @@ function loadPending(now = Date.now()): void {
   clearPending();
 }
 
-async function publicPost(path: string, body: Record<string, unknown>): Promise<{ status: number; data: any; retryAfter: string | null }> {
+async function publicPost(path: string, body: Record<string, unknown>, extend = false): Promise<{ status: number; data: any; retryAfter: string | null }> {
   const res = await fetch(`${API_URL}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": `revealwhy-mcp/${VERSION}` },
+    redirect: "error",
+    headers: { ...(extend && API_KEY ? {"X-API-Key":API_KEY} : {}), "Content-Type": "application/json", Accept: "application/json", "User-Agent": `revealwhy-mcp/${VERSION}` },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(30_000),
   });
@@ -440,7 +441,7 @@ function currentAccess(requested: string[] = []) {
 
 async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string, changeAccess = false): Promise<ToolResult> {
   let upgrade: Upgrade | undefined;
-  if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.includes("write:jobs")) {
+  if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.length > 0) {
     if (KEY_SOURCE === "env") return text("A configured key cannot be replaced. Use a session without the configured key for browser approval. Do not paste credentials.", true);
     const g = savedCredentials();
     if (!g.project_id || g.api_key !== API_KEY || g.project_id !== DEFAULT_PROJECT_ID)
@@ -450,15 +451,13 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
       const prior = (g.scopes ?? []).filter(s => s !== "read:analytics" && s !== "read:findings");
       if (scopes.every(s => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
         return text(currentAccess(scopes));
-      scopes = [...new Set([...prior, ...scopes])];
-      if (scopes.length > 10) return text("The combined request exceeds the ten-permission limit. Your connection is unchanged. Use a separate profile for editing.", true);
-      upgrade = { project: g.project_id, scopes };
+      upgrade = { project:g.project_id, scopes:[...new Set([...prior,...scopes])], inPlace:true };
     }
   }
   // A start already waiting: the same link again, rather than a second start (5 an hour per network).
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
-    if (upgrade && (pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every(s => pendingClaim?.upgrade?.scopes.includes(s))))
+    if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every(s => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
       return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
@@ -484,7 +483,16 @@ async function startFree(mode: Mode = "free", scopes: string[] = [], site?: stri
   }
   let r: Awaited<ReturnType<typeof publicPost>>;
   try {
-    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...(scopes.length ? { scopes } : {}) } : { client: "Claude (MCP)" });
+    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...(upgrade ? {extend:true,project_id:upgrade.project} : {}), ...(scopes.length ? { scopes } : {}) } : { client: "Claude (MCP)" }, !!upgrade);
+    if (upgrade && r.status === 200 && r.data?.unchanged && r.data.project_id === upgrade.project &&
+        Array.isArray(r.data.scopes) && upgrade.scopes.every(s=>r.data.scopes.includes(s)) && API_KEY) {
+      const current=savedCredentials();
+      if (current.api_key !== API_KEY || !saveCredentials(API_KEY,upgrade.project,"sign_in",{...current,scopes:r.data.scopes}))
+        return text("Access already exists. Reload this connection to refresh the permissions.",true);
+      return text(currentAccess(scopes));
+    }
+    if (upgrade && r.status !== 429 && r.data?.extend !== true)
+      return text("Could not extend this connection. The original access is unchanged. Check sign_in_status. Do not start a second login.",true);
   } catch (e) {
     logError("start_free request failed", e);
     return unreachable();
@@ -546,7 +554,10 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
   }
   let r: Awaited<ReturnType<typeof publicPost>>;
   try {
-    r = await publicPost("/api/free/claim", { claim_code: pendingClaim.claimCode });
+    const extend = pendingClaim.upgrade?.inPlace === true;
+    if (extend && (!API_KEY || KEY_SOURCE === "env" || savedCredentials().api_key !== API_KEY || DEFAULT_PROJECT_ID !== pendingClaim.upgrade?.project))
+      return text("The active connection changed. Return to the original assistant to finish approval.",true);
+    r = await publicPost("/api/free/claim", { claim_code: pendingClaim.claimCode, ...(extend ? {extend:true} : {}) }, extend);
   } catch (e) {
     logError("start_free_status request failed", e);
     return unreachable();
@@ -555,6 +566,18 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
+  if (pendingClaim.upgrade?.inPlace && r.status === 200) {
+    const {project,scopes}=pendingClaim.upgrade;
+    const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
+    clearPending();
+    if (r.data?.api_key || r.data?.status !== "extended" || r.data.project_id !== project ||
+        !Array.isArray(r.data.scopes) || !scopes.every(s=>r.data.scopes.includes(s)) ||
+        !API_KEY || savedCredentials().api_key !== API_KEY ||
+        (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)))
+      return text("Could not verify the permission update. Keep the draft and verify the original connection.",true);
+    if (!saveCredentials(API_KEY,project,"sign_in",r.data)) return text("Updated on the server. Could not refresh local permissions.",true);
+    return text(currentAccess()+" Resume the confirmed operation with the same preview ID. If it expired or the catalog changed, preview again.");
+  }
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
     if (mode === "sign_in") {
       const upgrade = pendingClaim.upgrade;
@@ -562,7 +585,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
           savedCredentials().api_key !== API_KEY || KEY_SOURCE === "env" ||
           !Array.isArray(r.data.scopes) || !upgrade.scopes.every(s => r.data.scopes.includes(s)))) {
         clearPending();
-        return text("Approval did not match the current product and all requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review the unused grant in Settings before retrying.", true);
+        return text("Approval did not match the current product and all requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review access in Settings before retrying.", true);
       }
       const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
       if (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)) {
@@ -597,7 +620,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     );
   }
   // A transient failure (5xx, 503 limiter, unexpected 4xx) keeps the start: the person may still approve it.
-  if (r.status !== 403 && r.status !== 404 && r.status !== 410) {
+  if (r.status !== 403 && r.status !== 404 && r.status !== 410 && r.status !== 409) {
     return text(`RevealWhy could not check the approval right now (HTTP ${r.status}). The link stays valid; call ${statusTool(mode)} again in a few seconds.`, true);
   }
   clearPending();
@@ -716,7 +739,7 @@ async function connectionStatus(projectId: string, only?: Provider): Promise<Too
 async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolResult> {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true);
+  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
@@ -744,6 +767,19 @@ async function runFlowTool(tool: FlowTool, args: Record<string, any>): Promise<T
   if (!API_KEY) return text(`RevealWhy is not configured: REVEALWHY_API_KEY is not set. ${SETUP_HINT}`, true);
   const projectId = args.projectId || DEFAULT_PROJECT_ID;
   if (!projectId) return text(`No project selected: pass projectId or set REVEALWHY_PROJECT_ID. ${SETUP_HINT}`, true);
+  // Only an explicit save can open consent. Do not consume a reviewed preview on the way there.
+  if (tool.name === "import_jobs" && args.confirm === true && args.preview_id && KEY_SOURCE === "start_free" && projectId === DEFAULT_PROJECT_ID) {
+    const draft = heldJobLists.get(args.preview_id);
+    const g = savedCredentials();
+    if (draft && draft.projectId === projectId && Date.now()-draft.readAt <= JOB_LIST_HOLD_MS &&
+        g.api_key === API_KEY && g.project_id === projectId && Array.isArray(g.scopes) && !g.scopes.includes("write:jobs")) {
+      const answer = await startFree("sign_in",["write:jobs"],undefined,true);
+      if (!savedCredentials().scopes?.includes("write:jobs")) {
+        answer.content.push({type:"text",text:"Draft retained. Nothing saved yet. After sign_in_status confirms access, retry import_jobs with the same preview_id and confirm:true."});
+        return answer;
+      }
+    }
+  }
   const ctx: FlowCtx = {
     projectId,
     plans,
