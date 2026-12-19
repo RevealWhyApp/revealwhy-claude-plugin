@@ -5,6 +5,10 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 
 # Job check
 
+## Show a saved journey
+
+When the owner asks to see a journey, call find_journeys and put its returned link first. A saved plan has a page before the first run. For handovers, follow after IDs to the start, show the role sequence and link each leg. Use compare for an explicitly requested separate route. Never infer a handover from a similar name. Distinguish a saved plan, screenshots and a continuous recording. Never give visitors history or result links.
+
 ## Check feasibility before requesting access
 
 Call `journey_readiness` with the exact site and list version after `find_journeys`. Follow nextOffset for the entire catalog. Add needs the goal implies, especially delivery, payment or a fixture. Group blockers by remedy and proceed with independent ready walks. Never share setup hints or prior evidence with blind visitors. A saved login does not prove access. For staging access use sign_in with test_staging once only when the owner requested it and the exact site is eligible. Never reconnect for routing or runner restrictions. Before each start, recheck readiness. Use requiresSiteWrite for every step of an approved write walk and requiresDelivery on start for messages. Use inspectOnly for explicitly separate read-only inspection. Never repeat an uncertain submission. Verify the same request in a fresh message addressed to the receiving test account. A preview, aggregate mailbox count or another record cannot prove delivery.
