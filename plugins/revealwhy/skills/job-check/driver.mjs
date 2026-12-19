@@ -892,6 +892,7 @@ const switched = (why) => {
   if (SESSION.state !== 'switched') [SESSION.state, SESSION.why] = ['switched', why];
 };
 function sessionRefusal() {
+  if (SESSION.state === 'failed') return 'Sign-in was not confirmed. Stop this walk without writing.';
   if (SESSION.state === 'signedout') return 'the walk signed out: no write; the next action signs our test account in again';
   if (SESSION.state === 'switched') return `the session changed (${SESSION.why}): no write; the next action clears the session and signs our test account in again`;
   if (SESSION.state === 'unverified') return `the session may have changed (${SESSION.why}): no write; the next action clears the session and signs our test account in again`;
@@ -5295,6 +5296,7 @@ async function act(a) {
   SESSION.walkSignOut = (/^(click|press|hover)$/.test(String(a.action)) && /(^|[^a-z])(log ?out|sign ?out|log off|sign off|end session)([^a-z]|$)/i.test(String(a.name ?? ''))) || (a.action === 'open' && SIGN_OUT_WORDS.test(words(String(a.url ?? ''))));
   // the session changed (unverified or switched): never acted on, never released; clear it and sign in again
   if (SESSION.active && SESSION.state !== 'ours' && !SESSION.inSignIn && !freshing && a.action !== 'look') {
+    if (SESSION.state === 'failed') return { refused: sessionRefusal(), couldNotTell: true };
     const why = SESSION.why;
     if (SESSION.state === 'signedout') {
       if (SESSION.signOuts >= MAX_RESIGNINS) return { refused: `the walk signed out ${MAX_RESIGNINS} times already: stop, and report this job as could_not_tell`, couldNotTell: true };
@@ -5686,11 +5688,12 @@ async function act(a) {
         const returned = ORIGINS.has(originOf(page.url()));
         const challenge = await page.locator('input[type=password],input[autocomplete=one-time-code]').filter({visible:true}).count().catch(()=>1);
         const rejected = await page.getByText(/could not read your account|unable to load your account|wrong (email|password)|invalid (email|password|credentials|username)|incorrect (email|password|username)|sign.in failed|account (is )?(locked|blocked)|too many attempts/i).filter({visible:true}).count().catch(()=>1);
-        const freshMark = [...SESSION.marks].some(([name, values])=>/session|auth|token|^sid$|^connect\.sid$/i.test(name) && [...values].some(v=>!beforeCookies.has(v)));
+        const freshMark = [...SESSION.marks].some(([name, values])=>/session|auth|token|^PHPSESSID$|^sid$|^connect\.sid$/i.test(name) && [...values].some(v=>!beforeCookies.has(v)));
         const freshToken = [...SESSION.bearers].some(t=>!PRE_TOKENS.has(t));
         if (!returned || rejected || challenge || SESSION.identityMismatch || !(freshMark || freshToken)) {
-          SESSION.active = false;
-          SESSION.state = 'unknown';
+          // Keep the write guard active even if a rejected login left cookies behind.
+          SESSION.active = true;
+          SESSION.state = 'failed';
           SESSION.marks.clear();
           SESSION.bearers.clear();
           SESSION.refresh.clear();

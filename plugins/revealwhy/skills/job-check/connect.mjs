@@ -760,7 +760,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     lastImport: readJson(importsFile(), {})?.[id]?.at(-1)?.importId ?? null });
 } else if (cmd === 'start') {
   const host = checkHost(one('--host') ?? link()?.host ?? (process.env.REVEALWHY_HOST || DEFAULT_HOST));
-  if (host===DEFAULT_HOST && has('--journeys') && mcpGrant() && !has('--reconnect'))
+  if (host===DEFAULT_HOST && mcpGrant() && !has('--reconnect'))
     fail('MCP is already signed in. Use connect.mjs reuse --run-site <approved HTTPS origin>. Only use --reconnect to explicitly switch or replace access.');
   const r = await call(host, 'POST', '/api/free/start', { json: { client: 'job-check', mode: 'sign_in', scopes: has('--journeys') ? ['read:job_check','run:tests','write:job_import'] : SCOPES } });
   if (r.status === 429 && Number.isSafeInteger(r.retryAfter) && r.retryAfter > 0) {
@@ -898,7 +898,8 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     const r = await call(l.host, 'POST', `${base}/job-import`, { token: stored.key, json: manifest });
     if (r.status === 429) fail('RevealWhy takes 20 runs per product per day: send this one tomorrow');
     if (r.status === 400) fail(`RevealWhy refused the run: ${r.data?.code ?? 'invalid'}${r.data?.path ? ` at ${r.data.path}` : ''}`);
-    if (r.status === 401 || r.status === 403) fail(`RevealWhy refused the key (${r.status}): it may have expired (90 days) or lack the upload scope. Connect again.`);
+    if (r.status === 401) fail('RevealWhy rejected this connection. Keep the results locally and confirm the original account before renewing.');
+    if (r.status === 403) fail('RevealWhy refused this upload. Check saving permission for this product. Do not request a second upload key.');
     if (r.status !== 200 && r.status !== 201) fail(`RevealWhy did not take the run (${r.status})`);
     const { import_id: importId, release_no: releaseNo = null, missing = [], url: checkRel = null, jobs: jobRels = [] } = r.data ?? {};
     if (!safeId(importId)) fail('RevealWhy answered with an unusable import id');

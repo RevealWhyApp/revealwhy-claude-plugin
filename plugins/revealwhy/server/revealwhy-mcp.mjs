@@ -23011,13 +23011,35 @@ var setup = [
       role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).describe('A short name for the account, e.g. "guest" or "visitor-1"'),
       sign_in_url: external_exports.string().min(1).max(500).describe("The sign-in page on that test copy"),
       username: external_exports.string().min(3).max(320).describe("The account's user name (on RevealWhy's own beta: a test mailbox address)"),
-      password: external_exports.string().min(8).max(1e3).describe("The account's password. Sealed by RevealWhy and never shown again")
+      password: external_exports.string().min(8).max(1e3).optional().describe("Only from the owner's secret store"),
+      reuse_from_role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional().describe("An existing agent-approved role on this exact test copy whose password the owner explicitly asked to reuse")
     },
-    description: "Step 4. Adds a test account on a test copy, with a login you already hold from the owner's secret store, so test visitors can sign in. Only with a key the owner gave the make-test-accounts permission. It adds a new account; a login a person added is never changed by an agent. Never ask a person to type or paste a password into the chat: use make_tester for an account RevealWhy makes itself. The user name and password are sealed by RevealWhy and never returned.",
-    run: async (a, c) => fromApi(
-      await c.api(`${p(c.projectId)}/test-accounts`, "POST", { environment_id: a.environment_id, kind_id: a.kind_id, role: a.role, sign_in_url: a.sign_in_url, username: a.username, password: a.password }),
-      (d) => json({ role: d?.role, kind_id: d?.kind_id, environment_id: d?.environment_id, sign_in_url: d?.sign_in_url, note: "Added. RevealWhy keeps the user name and password sealed; they are never shown." })
-    )
+    description: "Save a login for an existing test user. Use the exact journey role ID. If the owner says same password, name one known matching role in reuse_from_role. Never request the password in chat, try multiple accounts or overwrite a login. This saves one independent encrypted copy. It does not register anyone or verify sign-in.",
+    run: async (a, c) => {
+      if (!!a.password === !!a.reuse_from_role || a.role === a.reuse_from_role)
+        return bad("Provide either an existing source role or a password from the owner's secret store. Never paste passwords into chat.");
+      const r = await c.api(`${p(c.projectId)}/test-accounts`, "POST", {
+        environment_id: a.environment_id,
+        kind_id: a.kind_id,
+        role: a.role,
+        sign_in_url: a.sign_in_url,
+        username: a.username,
+        ...a.reuse_from_role ? { reuse_from_role: a.reuse_from_role } : { password: a.password }
+      });
+      if (!r.ok) return bad(r.error);
+      const d = r.data;
+      if (d?.role !== a.role || d?.environment_id !== a.environment_id || d?.kind_id !== a.kind_id)
+        return bad("Could not confirm the saved role and test copy. Check Test accounts before retrying.");
+      return ok(json({
+        saved: true,
+        role: d.role,
+        kind_id: d.kind_id,
+        environment_id: d.environment_id,
+        sign_in_url: d.sign_in_url,
+        agents_may_use: d.agents_may_use === true,
+        note: "Saved. Sign-in remains unverified. Check this role with a protected walk and stop it before reporting success."
+      }));
+    }
   },
   {
     name: "list_testers",
@@ -23146,10 +23168,15 @@ var work = [
       const session = a.step.action === "start" ? randomUUID() : a.session;
       if (!session) return bad("Start a fresh walk first.");
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
-      if (!r.ok) return bad(r.error);
+      if (!r.ok) {
+        const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
+        if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc2(c.projectId) + "/setup/accounts). Do not request another plugin key.");
+        const uncertain = a.step.action === "start" && /within 60 s|walk_unavailable|invalid_frame|runner_unavailable/.test(r.error);
+        return bad(r.error + (uncertain ? " Use this session for stop only: " + session : ""));
+      }
       if (r.data.stopped) return ok("Walk closed.");
       const image = r.data.image;
-      if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") || image.length > 8e6) return bad("Missing screen. Stop this walk.");
+      if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") || image.length > 8e6) return bad("Missing screen. Stop this walk with session " + session);
       return { text: json({ session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
     }
   },
@@ -23216,7 +23243,7 @@ var jobs = [
         }
         heldJobLists.delete(held.id);
         const r = await call(`${p(c.projectId)}/jobs`, "PUT", { base_version: held.baseVersion, ...held.list, source: held.source });
-        if (!r.ok) return bad(`${r.error} Nothing was saved. Call import_jobs with the text again to preview it against the list as it is now.`);
+        if (!r.ok) return bad(`${r.error} Nothing was saved. ${held.source === "drafted" ? "Keep the new legs as a draft. After resolving the issue, preview the additions again with plan_journey." : "Call import_jobs with the text again to preview it against the list as it is now."}`);
         return ok(json({ saved: true, version: r.data?.version, jobs: held.list.jobs.length, next: "Saved. list_jobs shows each job with its latest check." }));
       }
       if (!a.text) return bad("Give the jobs as text (first call), or a preview_id with confirm: true (second call).");
@@ -23249,7 +23276,12 @@ var jobs = [
         goal: j.goal ? untrusted(j.goal) : null,
         role: j.role,
         in_list: j.in_list,
-        latest: j.latest ? { checked_at: j.latest.checked_at, release_no: j.latest.release_no, verdicts: (j.latest.verdicts ?? []).map((v) => ({ route: v.route, device: v.device, verdict: VERDICT_SAY[v.verdict] ?? v.verdict })) } : null,
+        latest: j.latest ? { checked_at: j.latest.checked_at, release_no: j.latest.release_no, verdicts: (j.latest.verdicts ?? []).map((v) => ({
+          route: v.route,
+          device: v.device,
+          verdict: VERDICT_SAY[v.verdict] ?? v.verdict,
+          ...["agent", "simulation", "participant", "session"].includes(v.by) ? { by: v.by } : {}
+        })) } : null,
         trend: (j.trend ?? []).map((t) => VERDICT_SAY[t.verdict] ?? t.verdict),
         open: j.open
       })),
@@ -23631,7 +23663,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.4";
+var VERSION = "2.21.5";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23709,6 +23741,32 @@ function explainHttpError(status, body, scope, retryAfterHeader) {
   logError(`unexpected API response ${status}`, body.slice(0, 2e3));
   return `${GENERIC_ERROR} (HTTP ${status})`;
 }
+var walkReasons = /* @__PURE__ */ new Map([
+  ["needs_test_account", "No matching test account. Check the journey role in Test accounts."],
+  ["test_account_rejected", "The site rejected this role's test login. Do not retry sign-in."],
+  ["test_account_not_signed_in", "Sign-in is unconfirmed. Verify this role in Test accounts."],
+  ["test_account_not_supported", "This sign-in method is unsupported. Review the role's login method."],
+  ["test_account_not_for_agents", "This role has not been approved for agent use. Check Test accounts."],
+  ["test_account_frozen", "The account belongs to a different website. Check the test environment."],
+  ["test_accounts_unavailable", "Protected sign-in is unavailable. Leave the walk untested."],
+  ["test_account_in_use", "Another test is using this login. Wait for it to finish."],
+  ["account_busy", "The browser or account is busy. Wait before continuing. Do not open another session."],
+  ["refresh_journeys", "The list changed. Refresh journeys before starting a new walk."],
+  ["unknown_walk", "Check the journey ID, device and archived prerequisites."],
+  ["environment_paused", "The owner paused this test environment."],
+  ["check_test_environment", "Check the test environment for this exact website."],
+  ["confirm_test_environment", "The test environment needs confirmation."],
+  ["site_not_enabled", "Check the exact approved site and browser availability for this product."],
+  ["public_walk_only", "This signed-out walk cannot sign in. Check the access mode."],
+  ["owner_key_required", "Check the connection's read and run permissions."],
+  ["invalid_step", "Check the step and the original walk parameters."],
+  ["walk_expired", "This browser session ended. Start a fresh attempt and keep the previous one inconclusive."],
+  ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission."],
+  ["runner_unavailable", "The browser service is unavailable. Stop this walk and keep the result inconclusive."],
+  ["walk_unavailable", "The browser did not respond. Stop this walk. Do not repeat a submission."],
+  ["invalid_frame", "The screen could not be verified. Stop this walk and keep the result inconclusive."],
+  ["runner_identity_unavailable", "RevealWhy could not reach its protected browser. Try later."]
+]);
 async function apiCall(path, scope, method = "GET", body) {
   let res;
   try {
@@ -23737,6 +23795,29 @@ async function apiCall(path, scope, method = "GET", body) {
   else if (res.ok) keyRejected = false;
   if (res.status === 401 && KEY_SOURCE === "start_free") {
     return KEY_VIA === "sign_in" ? { ok: false, error: "RevealWhy no longer accepts the key this session got from sign_in (it was revoked or expired). Call sign_in to sign in again." } : { ok: false, error: "RevealWhy no longer accepts the key this session got from start_free (it was revoked or expired). Call start_free to connect again." };
+  }
+  if (res.status === 403 && scope === "write:jobs" && method === "PUT" && path.endsWith("/jobs")) {
+    return { ok: false, error: "RevealWhy denied this catalog change. Keep the draft locally. Check sign_in_status for permission to add and edit journeys. Saving results is a separate permission. Do not start another sign-in without the owner's request." };
+  }
+  if (!res.ok && method === "POST" && path.endsWith("/test-accounts")) {
+    let code;
+    try {
+      code = JSON.parse(payload)?.code;
+    } catch {
+    }
+    if (code === "role_exists") return { ok: false, error: "This role is already saved on this test copy. Nothing was replaced. Verify the existing login first." };
+    if (code === "reuse_unavailable" || code === "reuse_not_allowed")
+      return { ok: false, error: "Nothing saved. Reuse requires account setup and testing access, plus an approved agent login on the same sign-in page. Never paste passwords into chat." };
+  }
+  if (!res.ok && path.endsWith("/jobs/walk")) {
+    let code;
+    try {
+      code = JSON.parse(payload)?.code;
+    } catch {
+    }
+    if (typeof code === "string" && walkReasons.has(code))
+      return { ok: false, error: walkReasons.get(code) + " (" + code + ")" };
+    if (res.status === 409) return { ok: false, error: "Walk interrupted (409). Cause unknown. Do not assume a missing account or a product failure." };
   }
   if (!res.ok) return { ok: false, error: explainHttpError(res.status, payload, scope, res.headers.get("retry-after")) };
   try {

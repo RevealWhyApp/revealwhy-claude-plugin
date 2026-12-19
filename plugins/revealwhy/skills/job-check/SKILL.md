@@ -13,6 +13,14 @@ Check sign_in_status first. Running saved journeys and saving results do not req
 
 For every sign-in request, show the complete clickable approval URL and matching code in your very next visible chat message. Stop there. Never wait in the background before showing the link. After the owner replies, finish the original request.
 
+## Add a missing role
+
+If the owner gives a test email and says it shares the team's test password, keep the email out of reports and never ask for the password in chat. Check the exact approved site and test copy, the saved journey role ID, and the matching signed-in user kind. The role ID and kind can differ. Use an existing kind when it fits. Create a missing kind with add_kind only when authorized.
+
+Use add_test_account with the new username, role and kind_id. For a shared password, set reuse_from_role to a known matching agent-approved role on the same test copy and sign-in URL. Omit password. If the matching source is ambiguous, ask which role shares the password. Never guess or cycle through accounts. Requires write:accounts and run:tests. The server stores an independent copy. Later password changes do not propagate.
+
+Report saved only after the server confirms the exact role, kind and test copy. For an existing role, do not overwrite it. Check a matching saved journey in a protected session, verify the expected role's screen, and always stop. Report sign-in separately from saving and from task completion. If sign-in fails, stop and link to Test accounts. Keep setup details out of blind visitor prompts.
+
 ## Start with a situation
 
 > Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
@@ -507,18 +515,16 @@ Never put this offer in an issue, `findings.md` or `jobs.yaml`.
 
 ## 6. Connect to RevealWhy (after a run, on the user's yes; or when the user asks: "/job-check connect")
 
-Before the first step, tell the user: "Next, I'll give you a link and a code. Have RevealWhy open; the upload box shows only for the first 5 minutes."
+Never read or copy keys or the private claim code. Keep all run files in a private folder. Browser steps and local drafts are not saved results.
 
-Each step is one command. Show the user what each one answers. Never print, read or copy a key or the sign-in's claim code: the scripts hold them, and the guard keeps every tool out of `~/.job-check/keys/`.
-1. **Sign in:** `connect.mjs start --run-site <the site this run walked>` prints a code and an address. The user opens it in their own browser, signs in (or signs up), picks the product they own or adds this site as a new one, and ticks the boxes; the upload box is offered only in the first 5 minutes. Then `connect.mjs finish --run-site <the same site>` waits for their approval. Show the user its `say` line as it is ("Connected to <product>. Approved by <who>"), so they can see it was their own sign-in; if the approver is not them, stop and say so. The key it gets is bound to that one product and lasts 90 days; every owner of the product is told about it.
-   - If `finish` answers `ask: true` (the product is set up for another site), put that question to the user; only on yes, run the `connect.mjs link … --confirm-site` it names.
-   - The link goes in `<repo>/.job-check/revealwhy.json` (address and product; no secret). Offer to add `!.job-check/revealwhy.json` to `.gitignore`, so teammates' runs go to the same product. Each repository links to its own product, with its own key on this machine; a run is only ever sent to its own repository's product.
-   - A second machine joins the same way (the same two steps); it needs its own key.
+1. **Check the connection.** Run `connect.mjs status`. Verify the approved product ID and exact site. If the folder is unlinked, use `connect.mjs reuse --project <approved ID> --run-site <approved HTTPS origin>` in the same profile that signed in through MCP. A second upload key is unnecessary. A different product or site is a stop, even if the two names look similar.
+   - If saving is off, keep the evidence locally. If permissions are unknown, report that uncertainty. Never start a second sign-in solely because status is unknown or a browser action failed.
+   - Only when no connection exists and the owner asks to connect, follow the sign-in instructions at the top. For CLI-only sign-in without MCP, show the full link and code immediately, then wait for the owner before `connect.mjs finish --run-site <the same site>`. Verify the returned product, site and permissions.
 2. **Preview, then ask:** `connect.mjs preview --run <run folder> [--replays <out>/replays] [--release <git sha or tag>]` lists exactly what would be sent: the jobs and verdicts, the number of findings, the screenshots and replays with their sizes. Show it, and say that screenshots show whatever was on screen (the test account is blurred; nothing else is). Ask: "Send this run to <product>?"
 3. **Only on yes:** `connect.mjs upload --run <run folder> --yes` with the same options. It refuses a run that changed since its preview, and anything without `--yes`. It sends only the result, the jobs, the findings, the screenshots the result points at and the replays: never `run.json`, action logs, writes, stops or ids.
 4. **Where it appears:** tell the user the run is in RevealWhy under their product (the `upload` answer names it), with each job's verdict, its steps and screenshots, and the findings. Give each job's own link from the answer's links (a job without one gets the check's page), and the check's page.
    An upload names the stored job list version this folder pulled or pushed, so RevealWhy knows which list the run walked.
-5. **Later runs:** ask "Send this run too?" with its preview; after a yes, show the `diff` the upload prints (per job: fixed, newly broken, still broken, still done, got harder, got easier; and per route: a route walked for the first time is "new route", with no direction, and the job's change comes only from routes walked both times). Without a RevealWhy account, `connect.mjs diff --run <this run> --against <an earlier run>` compares the same way, locally. At most 20 runs per product a day. A refused key (expired after 90 days, or without the upload box ticked) means connecting again.
+5. **Later runs:** ask "Send this run too?" with its preview; after a yes, show the `diff` the upload prints (per job: fixed, newly broken, still broken, still done, got harder, got easier; and per route: a route walked for the first time is "new route", with no direction, and the job's change comes only from routes walked both times). Without a RevealWhy account, `connect.mjs diff --run <this run> --against <an earlier run>` compares the same way, locally. At most 20 runs per product a day. If the server refuses an upload, keep the files locally and check the current grant as in step 1. Renew expired access only with the owner’s approval.
 
 ### Optional stage evidence for customer tasks
 

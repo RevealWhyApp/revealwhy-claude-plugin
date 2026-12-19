@@ -1,5 +1,11 @@
 # RevealWhy for Claude Code
 
+## Add a test login without sharing a password
+
+> Add the operator role for this test email on staging. It uses the same password as our hotel test account. Check that the operator can sign in, then stop.
+
+The assistant can use `add_test_account` with `reuse_from_role`. The source must be an agent-approved login saved by the same owner's agent on the same test copy and sign-in page. Give the assistant account setup and testing access. RevealWhy seals an independent copy on the server. Changing one password later does not change the other. The website account must already exist. Never paste passwords into chat.
+
 ## Start with a situation
 
 > Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
