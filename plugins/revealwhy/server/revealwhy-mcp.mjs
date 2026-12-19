@@ -22345,7 +22345,7 @@ ${JOURNEY_DISCLAIMER}`
   {
     name: "sign_in",
     title: "Sign in to RevealWhy",
-    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. Request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Immediately show the full clickable link and matching code in your reply. Stop and wait for the user before calling sign_in_status. No key ever passes through the chat.`,
+    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. Request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. For missing editing access on an existing connection call this same sign_in tool with change_access=true and scopes=["write:jobs"]. The previous permissions are included for review. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Immediately show the full clickable link and matching code in your reply. Stop and wait for the user before calling sign_in_status. No key ever passes through the chat.`,
     scope: "none",
     method: "POST",
     input: {
@@ -23663,7 +23663,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.5";
+var VERSION = "2.21.6";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23797,7 +23797,7 @@ async function apiCall(path, scope, method = "GET", body) {
     return KEY_VIA === "sign_in" ? { ok: false, error: "RevealWhy no longer accepts the key this session got from sign_in (it was revoked or expired). Call sign_in to sign in again." } : { ok: false, error: "RevealWhy no longer accepts the key this session got from start_free (it was revoked or expired). Call start_free to connect again." };
   }
   if (res.status === 403 && scope === "write:jobs" && method === "PUT" && path.endsWith("/jobs")) {
-    return { ok: false, error: "RevealWhy denied this catalog change. Keep the draft locally. Check sign_in_status for permission to add and edit journeys. Saving results is a separate permission. Do not start another sign-in without the owner's request." };
+    return { ok: false, error: "RevealWhy denied this catalog change. Keep the draft locally. Check sign_in_status for permission to add and edit journeys. Saving results is a separate permission. Do not ask for a manual key. " + (KEY_SOURCE === "env" ? "This configured key cannot be replaced by sign_in. Use a session without the configured key for browser approval." : editHelp) };
   }
   if (!res.ok && method === "POST" && path.endsWith("/test-accounts")) {
     let code;
@@ -23861,6 +23861,7 @@ var server = new McpServer(
   }
 );
 var projectIdInput = external_exports.string().min(1).optional().describe(DEFAULT_PROJECT_ID ? "Project ID (defaults to the configured project)" : "Project ID (required unless REVEALWHY_PROJECT_ID is set)");
+var editHelp = 'If the owner wants to save this journey and editing is missing, call the existing MCP tool sign_in with arguments {"change_access":true,"scopes":["write:jobs"]}. There is no separate change_access tool. Show the clickable link and code immediately. After approval call sign_in_status, verify the product and editing access, then preview again before saving.';
 var pendingClaim = null;
 var PENDING_FILE = env("PENDING_FILE") || join(dirname(CREDENTIALS_FILE), "pending-sign-in.json");
 function savePending(p2) {
@@ -23873,7 +23874,7 @@ function savePending(p2) {
     } catch {
     }
     const tmp = `${PENDING_FILE}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ claim_code: p2.claimCode, user_code: p2.userCode, verify_url: p2.verifyUrl, expires_at: p2.expiresAt, mode: p2.mode, api_url: API_URL }), { mode: 384, flag: "w" });
+    writeFileSync(tmp, JSON.stringify({ claim_code: p2.claimCode, user_code: p2.userCode, verify_url: p2.verifyUrl, expires_at: p2.expiresAt, mode: p2.mode, upgrade: p2.upgrade, api_url: API_URL }), { mode: 384, flag: "w" });
     chmodSync(tmp, 384);
     renameSync(tmp, PENDING_FILE);
   } catch (e) {
@@ -23894,7 +23895,7 @@ function loadPending(now = Date.now()) {
     const o = JSON.parse(readFileSync(PENDING_FILE, "utf8"));
     const ok2 = o && typeof o.claim_code === "string" && typeof o.user_code === "string" && typeof o.verify_url === "string" && typeof o.expires_at === "number" && (o.mode === "free" || o.mode === "sign_in") && o.api_url === API_URL && o.expires_at > now;
     if (ok2) {
-      pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode };
+      pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade };
       return;
     }
   } catch {
@@ -23992,11 +23993,29 @@ function currentAccess(requested = []) {
   if (!API_KEY || g.api_key !== API_KEY || g.project_id !== DEFAULT_PROJECT_ID || !Array.isArray(g.scopes))
     return base + "The saved permission list is unavailable. Do not assume missing access or ask to approve everything. Check the requested operation first.";
   const missing = requested.filter((x) => !g.scopes.includes(x));
-  return base + (g.project_name ? untrusted(g.project_name) + " " : "") + (g.project_site ? untrusted(g.project_site) + ". " : "") + "Saved permissions allow me to " + plainScopes(g.scopes) + ". " + (missing.length ? "Additional access needed to " + plainScopes(missing) + ". Explain only this difference. To change access use sign_in with change_access and the permissions needed for the task. This replaces the local connection. Never ask to tick every box." : "Use this connection. Do not request another key for the same task.");
+  return base + (g.project_name ? untrusted(g.project_name) + " " : "") + (g.project_site ? untrusted(g.project_site) + ". " : "") + "Saved permissions allow me to " + plainScopes(g.scopes) + ". " + (missing.length ? "Additional access needed to " + plainScopes(missing) + ". Explain only this difference. Call sign_in with the boolean argument change_access=true and the required scopes. Never ask to tick every box. " + (missing.includes("write:jobs") ? editHelp : "") : "Use this connection. Do not request another key for the same task.");
 }
 async function startFree(mode = "free", scopes = [], site, changeAccess = false) {
+  let upgrade;
+  if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.includes("write:jobs")) {
+    if (KEY_SOURCE === "env") return text("A configured key cannot be replaced. Use a session without the configured key for browser approval. Do not paste credentials.", true);
+    const g = savedCredentials();
+    if (!g.project_id || g.api_key !== API_KEY || g.project_id !== DEFAULT_PROJECT_ID)
+      return text("The saved connection changed. Restart the plugin and check sign_in_status before editing journeys.", true);
+    if (!site || !g.project_site || new URL(site).origin === new URL(g.project_site).origin) {
+      if (g.project_site && URL.canParse(g.project_site) && new URL(g.project_site).protocol === "https:") site = new URL(g.project_site).origin;
+      const prior = (g.scopes ?? []).filter((s) => s !== "read:analytics" && s !== "read:findings");
+      if (scopes.every((s) => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
+        return text(currentAccess(scopes));
+      scopes = [.../* @__PURE__ */ new Set([...prior, ...scopes])];
+      if (scopes.length > 10) return text("The combined request exceeds the ten-permission limit. Your connection is unchanged. Use a separate profile for editing.", true);
+      upgrade = { project: g.project_id, scopes };
+    }
+  }
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (upgrade && (pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every((s) => pendingClaim?.upgrade?.scopes.includes(s))))
+      return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
       return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
     return text(approvalMessage(pendingClaim));
@@ -24037,7 +24056,7 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false)
     approval.searchParams.set("site", new URL(site).origin);
     r.data.verify_url = approval.href;
   }
-  const made = { claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
+  const made = { upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
   savePending(made);
   return presentApproval(made);
 }
@@ -24088,6 +24107,11 @@ async function startFreeStatus(mode = "free") {
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
     if (mode === "sign_in") {
+      const upgrade = pendingClaim.upgrade;
+      if (upgrade && (upgrade.project !== r.data.project_id || upgrade.project !== DEFAULT_PROJECT_ID || savedCredentials().api_key !== API_KEY || KEY_SOURCE === "env" || !Array.isArray(r.data.scopes) || !upgrade.scopes.every((s) => r.data.scopes.includes(s)))) {
+        clearPending();
+        return text("Approval did not match the current product and all requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review the unused grant in Settings before retrying.", true);
+      }
       const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
       if (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)) {
         clearPending();
