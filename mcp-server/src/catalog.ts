@@ -911,6 +911,7 @@ export const TOOLS: ToolDef[] = [
     scope: "none",
     method: "POST",
     input: {
+      test_staging: z.boolean().optional().describe("For owner-requested end-to-end testing on a verified staging site, set true with site. One approval covers journeys, evidence, test roles, accounts and protected staging actions. Reuse the same connection."),
       manage_journeys: z.boolean().optional().describe("Single approval for managing the catalog, running checks and saving evidence. No visitor recording, accounts or external tickets."),
       change_access: z.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: z.string().url().refine(value => {

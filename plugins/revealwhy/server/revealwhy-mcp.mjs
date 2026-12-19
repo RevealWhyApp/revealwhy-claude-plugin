@@ -22349,6 +22349,7 @@ ${JOURNEY_DISCLAIMER}`
     scope: "none",
     method: "POST",
     input: {
+      test_staging: external_exports.boolean().optional().describe("For owner-requested end-to-end testing on a verified staging site, set true with site. One approval covers journeys, evidence, test roles, accounts and protected staging actions. Reuse the same connection."),
       manage_journeys: external_exports.boolean().optional().describe("Single approval for managing the catalog, running checks and saving evidence. No visitor recording, accounts or external tickets."),
       change_access: external_exports.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: external_exports.string().url().refine((value) => {
@@ -22969,11 +22970,12 @@ var setup = [
       label: external_exports.string().min(1).max(60).describe('Who uses the address, e.g. "Hotel 1"'),
       environment_id: ENV_ID,
       kind_id: KIND_ID.describe("The kind of user the tester signs in as"),
+      role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional().describe("Exact saved journey role. May differ from the kind ID."),
       sign_in_url: external_exports.string().min(1).max(500).describe("The sign-in page on that test copy")
     },
-    description: "Step 4. Makes a RevealWhy tester: a RevealWhy mailbox address and an account RevealWhy creates on the test copy. RevealWhy keeps the user name and password; this tool never asks for or returns one. It makes RevealWhy testers only: an account of your own is added by the owner in the app.",
+    description: "Step 4. Makes a RevealWhy tester: a RevealWhy mailbox and stored login for the test copy. Registration or accepting the invitation on the site is a separate step. RevealWhy keeps the user name and password; this tool never asks for or returns one. It makes RevealWhy testers only: an account of your own is added by the owner in the app.",
     run: async (a, c) => fromApi(
-      await c.api(`${p(c.projectId)}/inbox/addresses`, "POST", { label: a.label, environment_id: a.environment_id, make_account: { kind_id: a.kind_id, sign_in_url: a.sign_in_url } }),
+      await c.api(`${p(c.projectId)}/inbox/addresses`, "POST", { label: a.label, environment_id: a.environment_id, make_account: { kind_id: a.kind_id, ...a.role ? { role: a.role } : {}, sign_in_url: a.sign_in_url } }),
       (d) => json({ id: d?.id, label: d?.label, address: d?.address, environment_id: d?.environment_id, test_account: d?.test_account ? { role: d.test_account.role, kind_id: d.test_account.kind_id, sign_in_url: d.test_account.sign_in_url } : void 0, note: "RevealWhy made and keeps the account's sign-in. It is never shown." })
     )
   },
@@ -23101,8 +23103,9 @@ var hostedBrowser = {
   mode: "look",
   canChangeSite: false,
   canSend: false,
-  guidance: "Protected walks can inspect screens and use stored sign-in only. No plugin permission unlocks sending or saving on the website. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
+  guidance: "Protected walks can inspect screens and use stored sign-in only. For full testing on an eligible verified copy use sign_in with test_staging and site once. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
 };
+var stagingBrowser = { mode: "staging", canChangeSite: true, canSend: true, guidance: "Set requiresSiteWrite=true on every step including stop. Use recipient by role for approved test inboxes only. Prove delivery with a matching message." };
 var work = [
   {
     name: "find_journeys",
@@ -23117,7 +23120,7 @@ var work = [
       const q = (a.search ?? "").toLowerCase(), offset = a.offset ?? 0;
       const matches = (r.data.jobs ?? []).filter((j) => !j.archived && (!a.role || j.role === a.role) && (j.id.toLowerCase() === q || j.goal.toLowerCase().includes(q)));
       return ok(json({
-        hostedBrowser,
+        hostedBrowser: c.staging ? stagingBrowser : hostedBrowser,
         version: r.data.version,
         count: matches.length,
         nextOffset: matches.length > offset + 20 ? offset + 20 : null,
@@ -23158,7 +23161,7 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
-      requiresSiteWrite: external_exports.boolean().optional().describe("Set true on start for a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),
+      requiresSiteWrite: external_exports.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),
       id: journeyId,
       version: external_exports.number().int().positive(),
       site: external_exports.string().url(),
@@ -23169,16 +23172,17 @@ var work = [
         external_exports.object({ action: external_exports.enum(["start", "look", "signin", "wait", "back", "stop"]) }).strict(),
         external_exports.object({ action: external_exports.literal("click"), name: short, index: external_exports.number().int().min(1).max(50).optional() }).strict(),
         external_exports.object({ action: external_exports.literal("scroll"), direction: external_exports.enum(["up", "down", "left", "right"]) }).strict(),
+        external_exports.object({ action: external_exports.literal("recipient"), label: short, role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/) }).strict(),
         external_exports.object({ action: external_exports.literal("type"), label: short, text: external_exports.string().max(400) }).strict()
       ])
     },
-    description: "Read-only protected browser. For goals requiring website changes set requiresSiteWrite=true on start. Additional permissions cannot enable sends. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description: "Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
-      if (a.step.action === "start" && a.requiresSiteWrite)
+      if (a.requiresSiteWrite && !c.staging && a.step.action !== "stop")
         return bad(json({ started: false, reason: "browser_read_only", hostedBrowser, next: "Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate." }));
       const session = a.step.action === "start" ? randomUUID() : a.session;
       if (!session) return bad("Start a fresh walk first.");
-      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
+      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...a.requiresSiteWrite ? { staging: true } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
       if (!r.ok) {
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc2(c.projectId) + "/setup/accounts). Do not request another plugin key.");
@@ -23188,7 +23192,7 @@ var work = [
       if (r.data.stopped) return ok("Walk closed.");
       const image = r.data.image;
       if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") || image.length > 8e6) return bad("Missing screen. Stop this walk with session " + session);
-      return { text: json({ hostedBrowser, session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
+      return { text: json({ hostedBrowser: r.data.mode === "staging" ? stagingBrowser : hostedBrowser, session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
     }
   },
   {
@@ -23645,6 +23649,7 @@ var PLAIN_SCOPES = {
   "read:analytics": "read results",
   "read:findings": "read problems",
   "write:findings": "report fixes",
+  "run:staging": "act on the verified staging site using test inboxes",
   "run:tests": "run tests",
   "write:setup": "set the product up",
   "write:accounts": "make RevealWhy test accounts and add their test logins",
@@ -23674,7 +23679,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.8";
+var VERSION = "2.21.9";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23885,7 +23890,7 @@ function savePending(p2) {
     } catch {
     }
     const tmp = `${PENDING_FILE}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ claim_code: p2.claimCode, user_code: p2.userCode, verify_url: p2.verifyUrl, expires_at: p2.expiresAt, mode: p2.mode, upgrade: p2.upgrade, api_url: API_URL }), { mode: 384, flag: "w" });
+    writeFileSync(tmp, JSON.stringify({ claim_code: p2.claimCode, user_code: p2.userCode, verify_url: p2.verifyUrl, expires_at: p2.expiresAt, mode: p2.mode, upgrade: p2.upgrade, staging: p2.staging, api_url: API_URL }), { mode: 384, flag: "w" });
     chmodSync(tmp, 384);
     renameSync(tmp, PENDING_FILE);
   } catch (e) {
@@ -23906,7 +23911,7 @@ function loadPending(now = Date.now()) {
     const o = JSON.parse(readFileSync(PENDING_FILE, "utf8"));
     const ok2 = o && typeof o.claim_code === "string" && typeof o.user_code === "string" && typeof o.verify_url === "string" && typeof o.expires_at === "number" && (o.mode === "free" || o.mode === "sign_in") && o.api_url === API_URL && o.expires_at > now;
     if (ok2) {
-      pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade };
+      pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade, staging: o.staging === true };
       return;
     }
   } catch {
@@ -24007,7 +24012,18 @@ function currentAccess(requested = []) {
   const missing = requested.filter((x) => !g.scopes.includes(x));
   return base + (g.project_name ? untrusted(g.project_name) + " " : "") + (g.project_site ? untrusted(g.project_site) + ". " : "") + "Saved permissions allow me to " + plainScopes(g.scopes) + ". " + (missing.length ? "Additional access needed to " + plainScopes(missing) + ". Explain only this difference. Call sign_in with the boolean argument change_access=true and the required scopes. Never ask to tick every box. " + (missing.includes("write:jobs") ? editHelp : "") : "Use this connection. Do not request another key for the same task.");
 }
-async function startFree(mode = "free", scopes = [], site, changeAccess = false) {
+async function startFree(mode = "free", scopes = [], site, changeAccess = false, staging = false) {
+  if (staging) {
+    if (!site || !URL.canParse(site) || new URL(site).protocol !== "https:") return text("Specify the verified HTTPS staging site.", true);
+    site = new URL(site).origin;
+    if (API_KEY && !keyRejected) {
+      const current = savedCredentials();
+      if (!current.project_site || !URL.canParse(current.project_site) || new URL(current.project_site).origin !== site)
+        return text("The existing product does not match this staging site. Check sign_in_status.", true);
+    }
+    scopes = ["read:job_check", "run:tests", "write:job_import", "write:jobs", "write:accounts", "write:setup"];
+    changeAccess = true;
+  }
   let upgrade;
   if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.length > 0) {
     if (KEY_SOURCE === "env") return text("A configured key cannot be replaced. Use a session without the configured key for browser approval. Do not paste credentials.", true);
@@ -24017,13 +24033,14 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false)
     if (!site || !g.project_site || new URL(site).origin === new URL(g.project_site).origin) {
       if (g.project_site && URL.canParse(g.project_site) && new URL(g.project_site).protocol === "https:") site = new URL(g.project_site).origin;
       const prior = (g.scopes ?? []).filter((s) => s !== "read:analytics" && s !== "read:findings");
-      if (scopes.every((s) => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
+      if ((!staging || prior.includes("run:staging")) && scopes.every((s) => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
         return text(currentAccess(scopes));
-      upgrade = { project: g.project_id, scopes: [.../* @__PURE__ */ new Set([...prior, ...scopes])], inPlace: true };
+      upgrade = { project: g.project_id, scopes: [.../* @__PURE__ */ new Set([...prior, ...scopes, ...staging ? ["run:staging"] : []])], inPlace: true };
     }
   }
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (!!pendingClaim.staging !== staging) return text("A different approval is pending. Check sign_in_status first.", true);
     if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every((s) => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
@@ -24048,13 +24065,14 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false)
   }
   let r;
   try {
-    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...upgrade ? { extend: true, project_id: upgrade.project } : {}, ...scopes.length ? { scopes } : {} } : { client: "Claude (MCP)" }, !!upgrade);
+    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...staging ? { staging_site: site } : {}, ...upgrade ? { extend: true, project_id: upgrade.project } : {}, ...scopes.length ? { scopes } : {} } : { client: "Claude (MCP)" }, !!upgrade);
     if (upgrade && r.status === 200 && r.data?.unchanged && r.data.project_id === upgrade.project && Array.isArray(r.data.scopes) && upgrade.scopes.every((s) => r.data.scopes.includes(s)) && API_KEY) {
       const current = savedCredentials();
       if (current.api_key !== API_KEY || !saveCredentials(API_KEY, upgrade.project, "sign_in", { ...current, scopes: r.data.scopes }))
         return text("Access already exists. Reload this connection to refresh the permissions.", true);
       return text(currentAccess(scopes));
     }
+    if (staging && r.status !== 429 && r.data?.staging_site !== site) return text("Staging actions are unavailable for this product. Check verification, test environment and pause settings. Do not request another key.", true);
     if (upgrade && r.status !== 429 && r.data?.extend !== true)
       return text("Could not extend this connection. The original access is unchanged. Check sign_in_status. Do not start a second login.", true);
   } catch (e) {
@@ -24074,7 +24092,7 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false)
     approval.searchParams.set("site", new URL(site).origin);
     r.data.verify_url = approval.href;
   }
-  const made = { upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
+  const made = { staging, upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
   savePending(made);
   return presentApproval(made);
 }
@@ -24126,6 +24144,10 @@ async function startFreeStatus(mode = "free") {
     return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
+  if (pendingClaim.staging && r.status === 200 && (!Array.isArray(r.data?.scopes) || !r.data.scopes.includes("run:staging") || !URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== new URL(pendingClaim.verifyUrl).searchParams.get("site"))) {
+    clearPending();
+    return text("Staging access could not be verified. Check sign_in_status.", true);
+  }
   if (pendingClaim.upgrade?.inPlace && r.status === 200) {
     const { project, scopes } = pendingClaim.upgrade;
     const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
@@ -24270,7 +24292,7 @@ async function connectionStatus(projectId, only) {
 async function runTool(def, args) {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check", "run:tests", "write:job_import", "write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true);
+  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check", "run:tests", "write:job_import", "write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true, args.test_staging === true);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
@@ -24306,7 +24328,9 @@ async function runFlowTool(tool, args) {
       }
     }
   }
+  const receipt = savedCredentials();
   const ctx = {
+    staging: receipt.api_key === API_KEY && receipt.project_id === projectId && receipt.scopes?.includes("run:staging") && !(receipt.expires_at && Date.parse(receipt.expires_at) <= Date.now()),
     projectId,
     plans,
     now: () => Date.now(),

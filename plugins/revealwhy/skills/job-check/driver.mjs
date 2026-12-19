@@ -163,7 +163,7 @@ const norm = (a) => {
 // 6 Dec, step 1: every address @test.revealwhy.com is a test address)
 const TEST_LIST = new Set(list(env.JC_TEST_ADDRESSES).map(norm));
 const TEST_DOMAIN = /^[^@\s]+@test\.revealwhy\.com$/i;
-const TEST = { has: (a) => TEST_LIST.has(norm(a)) || TEST_DOMAIN.test(norm(a)), size: TEST_LIST.size + 1, list: TEST_LIST };
+const TEST = { has: (a) => TEST_LIST.has(norm(a)) || (!hosted && TEST_DOMAIN.test(norm(a))), size: TEST_LIST.size + 1, list: TEST_LIST };
 const NO_SEND = env.JC_NO_SEND === '1'; // (a run with no list still has the test inbox domain)
 /** Opt-in (act mode only): record types (address words) whose existing records may be edited, e.g. "offers,proposals". */
 const EDIT_EXISTING = list(env.JC_EDIT_EXISTING).map((x) => x.toLowerCase());

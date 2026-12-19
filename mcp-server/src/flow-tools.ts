@@ -29,6 +29,7 @@ export interface FlowCtx {
    * the previewed list to save exactly it). Never shown as it is. Absent: `api`.
    */
   raw?: (path: string, method?: FlowMethod, body?: Record<string, unknown>) => Promise<ApiAnswer>;
+  staging?:boolean;
   projectId: string;
   plans: Map<string, Plan>;
   now: () => number;
@@ -454,11 +455,12 @@ const setup: FlowTool[] = [
       label: z.string().min(1).max(60).describe("Who uses the address, e.g. \"Hotel 1\""),
       environment_id: ENV_ID,
       kind_id: KIND_ID.describe("The kind of user the tester signs in as"),
+      role: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional().describe("Exact saved journey role. May differ from the kind ID."),
       sign_in_url: z.string().min(1).max(500).describe("The sign-in page on that test copy"),
     },
-    description: "Step 4. Makes a RevealWhy tester: a RevealWhy mailbox address and an account RevealWhy creates on the test copy. RevealWhy keeps the user name and password; this tool never asks for or returns one. It makes RevealWhy testers only: an account of your own is added by the owner in the app.",
+    description: "Step 4. Makes a RevealWhy tester: a RevealWhy mailbox and stored login for the test copy. Registration or accepting the invitation on the site is a separate step. RevealWhy keeps the user name and password; this tool never asks for or returns one. It makes RevealWhy testers only: an account of your own is added by the owner in the app.",
     run: async (a, c) => fromApi(
-      await c.api(`${p(c.projectId)}/inbox/addresses`, "POST", { label: a.label, environment_id: a.environment_id, make_account: { kind_id: a.kind_id, sign_in_url: a.sign_in_url } }),
+      await c.api(`${p(c.projectId)}/inbox/addresses`, "POST", { label: a.label, environment_id: a.environment_id, make_account: { kind_id: a.kind_id, ...(a.role ? {role:a.role} : {}), sign_in_url: a.sign_in_url } }),
       (d) => json({ id: d?.id, label: d?.label, address: d?.address, environment_id: d?.environment_id, test_account: d?.test_account ? { role: d.test_account.role, kind_id: d.test_account.kind_id, sign_in_url: d.test_account.sign_in_url } : undefined, note: "RevealWhy made and keeps the account's sign-in. It is never shown." }),
     ),
   },
@@ -571,8 +573,9 @@ const leg = z.object({
 // This describes the private walk runner, not the standalone driver or the catalog API.
 const hostedBrowser = {
   mode: "look", canChangeSite: false, canSend: false,
-  guidance: "Protected walks can inspect screens and use stored sign-in only. No plugin permission unlocks sending or saving on the website. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
+  guidance: "Protected walks can inspect screens and use stored sign-in only. For full testing on an eligible verified copy use sign_in with test_staging and site once. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
 };
+const stagingBrowser={mode:"staging",canChangeSite:true,canSend:true,guidance:"Set requiresSiteWrite=true on every step including stop. Use recipient by role for approved test inboxes only. Prove delivery with a matching message."};
 const work: FlowTool[] = [
   {
     name:"find_journeys",title:"Find saved journeys without revealing earlier outcomes",scope:"read:job_check",write:false,
@@ -583,7 +586,7 @@ const work: FlowTool[] = [
       if(!r.ok) return bad(r.error);
       const q=(a.search??"").toLowerCase(), offset=a.offset??0;
       const matches=(r.data.jobs??[]).filter((j:any)=>!j.archived && (!a.role||j.role===a.role) && (j.id.toLowerCase()===q||j.goal.toLowerCase().includes(q)));
-      return ok(json({hostedBrowser,version:r.data.version,count:matches.length,nextOffset:matches.length>offset+20?offset+20:null,
+      return ok(json({hostedBrowser:c.staging?stagingBrowser:hostedBrowser,version:r.data.version,count:matches.length,nextOffset:matches.length>offset+20?offset+20:null,
         journeys:matches.slice(offset,offset+20).map((j:any)=>({id:j.id,role:j.role,goal:untrusted(j.goal),devices:j.devices??["computer"],after:j.chain?.after}))}));
     }
   },
@@ -613,20 +616,21 @@ const work: FlowTool[] = [
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
-    input:{requiresSiteWrite:z.boolean().optional().describe("Set true on start for a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+    input:{requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
         z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
         z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"])}).strict(),
+        z.object({action:z.literal("recipient"),label:short,role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/)}).strict(),
         z.object({action:z.literal("type"),label:short,text:z.string().max(400)}).strict()
       ])},
-    description:"Read-only protected browser. For goals requiring website changes set requiresSiteWrite=true on start. Additional permissions cannot enable sends. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description:"Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
-      if (a.step.action==="start" && a.requiresSiteWrite)
+      if (a.requiresSiteWrite && !c.staging && a.step.action!=="stop")
         return bad(json({started:false,reason:"browser_read_only",hostedBrowser,next:"Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate."}));
       const session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
-      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...(a.requiresSiteWrite?{staging:true}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
       if (!r.ok) {
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc(c.projectId) + "/setup/accounts). Do not request another plugin key.");
@@ -636,7 +640,7 @@ const work: FlowTool[] = [
       if(r.data.stopped)return ok("Walk closed.");
       const image=r.data.image;
       if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo")||image.length>8000000)return bad("Missing screen. Stop this walk with session " + session);
-      return {text:json({hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
+      return {text:json({hostedBrowser:r.data.mode==="staging"?stagingBrowser:hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
     }
   },
   {
