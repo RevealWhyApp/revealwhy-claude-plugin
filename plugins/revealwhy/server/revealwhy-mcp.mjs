@@ -22345,10 +22345,11 @@ ${JOURNEY_DISCLAIMER}`
   {
     name: "sign_in",
     title: "Sign in to RevealWhy",
-    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. Request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. For missing editing access on an existing connection call this same sign_in tool with change_access=true and scopes=["write:jobs"]. The previous permissions are included for review. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Immediately show the full clickable link and matching code in your reply. Stop and wait for the user before calling sign_in_status. No key ever passes through the chat.`,
+    description: `Use when the person already has a RevealWhy account and says "sign me in" or "connect RevealWhy" (for no account, use start_free). Returns one link and a short code: the person signs in, picks their product and ticks what you may do beyond reading. For journey checks pass the exact HTTPS site when provided. For a full journey workflow (create, run and save), use manage_journeys=true for one approval. For saved runs only request read:job_check and run:tests. Include write:job_import when the owner wants the option to save results. Add write:jobs only to save new journeys. For missing editing access on an existing connection call this same sign_in tool with change_access=true and scopes=["write:jobs"]. The owner approves only the new permissions. Add write:recording for product recording. For participant studies request read:job_check and write:studies together. The owner must tick study access explicitly. Other scopes: run:tests (run tests of their site; needed for the others), write:setup (kinds of user, goals and writing their steps, test copies, schedules), write:confirm (confirm exactly the goal steps you read, for paid runs, once the site is proved), write:accounts (make RevealWhy test accounts and add their test logins), write:tickets (send problems to GitHub or Notion), write:fix_shipped (mark fixes shipped), write:findings (report fixes to old findings), write:jobs (save the product's job list with import_jobs). Immediately show the full clickable link and matching code in your reply. Stop and wait for the user before calling sign_in_status. No key ever passes through the chat.`,
     scope: "none",
     method: "POST",
     input: {
+      manage_journeys: external_exports.boolean().optional().describe("Single approval for managing the catalog, running checks and saving evidence. No visitor recording, accounts or external tickets."),
       change_access: external_exports.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: external_exports.string().url().refine((value) => {
         if (!URL.canParse(value)) return false;
@@ -23663,7 +23664,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.21.6";
+var VERSION = "2.21.7";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -23902,10 +23903,11 @@ function loadPending(now = Date.now()) {
   }
   clearPending();
 }
-async function publicPost(path, body) {
+async function publicPost(path, body, extend2 = false) {
   const res = await fetch(`${API_URL}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": `revealwhy-mcp/${VERSION}` },
+    redirect: "error",
+    headers: { ...extend2 && API_KEY ? { "X-API-Key": API_KEY } : {}, "Content-Type": "application/json", Accept: "application/json", "User-Agent": `revealwhy-mcp/${VERSION}` },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(3e4)
   });
@@ -23997,7 +23999,7 @@ function currentAccess(requested = []) {
 }
 async function startFree(mode = "free", scopes = [], site, changeAccess = false) {
   let upgrade;
-  if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.includes("write:jobs")) {
+  if (mode === "sign_in" && changeAccess && API_KEY && !keyRejected && scopes.length > 0) {
     if (KEY_SOURCE === "env") return text("A configured key cannot be replaced. Use a session without the configured key for browser approval. Do not paste credentials.", true);
     const g = savedCredentials();
     if (!g.project_id || g.api_key !== API_KEY || g.project_id !== DEFAULT_PROJECT_ID)
@@ -24007,14 +24009,12 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false)
       const prior = (g.scopes ?? []).filter((s) => s !== "read:analytics" && s !== "read:findings");
       if (scopes.every((s) => prior.includes(s)) && !(g.expires_at && Date.parse(g.expires_at) <= Date.now()))
         return text(currentAccess(scopes));
-      scopes = [.../* @__PURE__ */ new Set([...prior, ...scopes])];
-      if (scopes.length > 10) return text("The combined request exceeds the ten-permission limit. Your connection is unchanged. Use a separate profile for editing.", true);
-      upgrade = { project: g.project_id, scopes };
+      upgrade = { project: g.project_id, scopes: [.../* @__PURE__ */ new Set([...prior, ...scopes])], inPlace: true };
     }
   }
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
-    if (upgrade && (pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every((s) => pendingClaim?.upgrade?.scopes.includes(s))))
+    if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every((s) => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
       return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
@@ -24038,7 +24038,15 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false)
   }
   let r;
   try {
-    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...scopes.length ? { scopes } : {} } : { client: "Claude (MCP)" });
+    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...upgrade ? { extend: true, project_id: upgrade.project } : {}, ...scopes.length ? { scopes } : {} } : { client: "Claude (MCP)" }, !!upgrade);
+    if (upgrade && r.status === 200 && r.data?.unchanged && r.data.project_id === upgrade.project && Array.isArray(r.data.scopes) && upgrade.scopes.every((s) => r.data.scopes.includes(s)) && API_KEY) {
+      const current = savedCredentials();
+      if (current.api_key !== API_KEY || !saveCredentials(API_KEY, upgrade.project, "sign_in", { ...current, scopes: r.data.scopes }))
+        return text("Access already exists. Reload this connection to refresh the permissions.", true);
+      return text(currentAccess(scopes));
+    }
+    if (upgrade && r.status !== 429 && r.data?.extend !== true)
+      return text("Could not extend this connection. The original access is unchanged. Check sign_in_status. Do not start a second login.", true);
   } catch (e) {
     logError("start_free request failed", e);
     return unreachable();
@@ -24096,7 +24104,10 @@ async function startFreeStatus(mode = "free") {
   }
   let r;
   try {
-    r = await publicPost("/api/free/claim", { claim_code: pendingClaim.claimCode });
+    const extend2 = pendingClaim.upgrade?.inPlace === true;
+    if (extend2 && (!API_KEY || KEY_SOURCE === "env" || savedCredentials().api_key !== API_KEY || DEFAULT_PROJECT_ID !== pendingClaim.upgrade?.project))
+      return text("The active connection changed. Return to the original assistant to finish approval.", true);
+    r = await publicPost("/api/free/claim", { claim_code: pendingClaim.claimCode, ...extend2 ? { extend: true } : {} }, extend2);
   } catch (e) {
     logError("start_free_status request failed", e);
     return unreachable();
@@ -24105,12 +24116,21 @@ async function startFreeStatus(mode = "free") {
     return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
+  if (pendingClaim.upgrade?.inPlace && r.status === 200) {
+    const { project, scopes } = pendingClaim.upgrade;
+    const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
+    clearPending();
+    if (r.data?.api_key || r.data?.status !== "extended" || r.data.project_id !== project || !Array.isArray(r.data.scopes) || !scopes.every((s) => r.data.scopes.includes(s)) || !API_KEY || savedCredentials().api_key !== API_KEY || expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected))
+      return text("Could not verify the permission update. Keep the draft and verify the original connection.", true);
+    if (!saveCredentials(API_KEY, project, "sign_in", r.data)) return text("Updated on the server. Could not refresh local permissions.", true);
+    return text(currentAccess() + " Resume the confirmed operation with the same preview ID. If it expired or the catalog changed, preview again.");
+  }
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
     if (mode === "sign_in") {
       const upgrade = pendingClaim.upgrade;
       if (upgrade && (upgrade.project !== r.data.project_id || upgrade.project !== DEFAULT_PROJECT_ID || savedCredentials().api_key !== API_KEY || KEY_SOURCE === "env" || !Array.isArray(r.data.scopes) || !upgrade.scopes.every((s) => r.data.scopes.includes(s)))) {
         clearPending();
-        return text("Approval did not match the current product and all requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review the unused grant in Settings before retrying.", true);
+        return text("Approval did not match the current product and all requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review access in Settings before retrying.", true);
       }
       const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
       if (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)) {
@@ -24139,7 +24159,7 @@ async function startFreeStatus(mode = "free") {
 Next: call get_tracking_snippet and add that code to the site, then get_project_status shows when the first visits arrive.`
     );
   }
-  if (r.status !== 403 && r.status !== 404 && r.status !== 410) {
+  if (r.status !== 403 && r.status !== 404 && r.status !== 410 && r.status !== 409) {
     return text(`RevealWhy could not check the approval right now (HTTP ${r.status}). The link stays valid; call ${statusTool(mode)} again in a few seconds.`, true);
   }
   clearPending();
@@ -24240,7 +24260,7 @@ async function connectionStatus(projectId, only) {
 async function runTool(def, args) {
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true);
+  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check", "run:tests", "write:job_import", "write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true);
   if (def.special === "sign_in_status") return startFreeStatus("sign_in");
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
@@ -24265,6 +24285,17 @@ async function runFlowTool(tool, args) {
   if (!API_KEY) return text(`RevealWhy is not configured: REVEALWHY_API_KEY is not set. ${SETUP_HINT}`, true);
   const projectId = args.projectId || DEFAULT_PROJECT_ID;
   if (!projectId) return text(`No project selected: pass projectId or set REVEALWHY_PROJECT_ID. ${SETUP_HINT}`, true);
+  if (tool.name === "import_jobs" && args.confirm === true && args.preview_id && KEY_SOURCE === "start_free" && projectId === DEFAULT_PROJECT_ID) {
+    const draft = heldJobLists.get(args.preview_id);
+    const g = savedCredentials();
+    if (draft && draft.projectId === projectId && Date.now() - draft.readAt <= JOB_LIST_HOLD_MS && g.api_key === API_KEY && g.project_id === projectId && Array.isArray(g.scopes) && !g.scopes.includes("write:jobs")) {
+      const answer2 = await startFree("sign_in", ["write:jobs"], void 0, true);
+      if (!savedCredentials().scopes?.includes("write:jobs")) {
+        answer2.content.push({ type: "text", text: "Draft retained. Nothing saved yet. After sign_in_status confirms access, retry import_jobs with the same preview_id and confirm:true." });
+        return answer2;
+      }
+    }
+  }
   const ctx = {
     projectId,
     plans,
