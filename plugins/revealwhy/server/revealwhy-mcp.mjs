@@ -23134,19 +23134,21 @@ var work = [
     title: "Find saved journeys without revealing earlier outcomes",
     scope: "read:job_check",
     write: false,
-    input: { search: external_exports.string().max(120).optional(), role: roleId.optional(), offset: external_exports.number().int().nonnegative().optional() },
-    description: "Use journey_readiness before preparing accounts. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
+    input: { compare: journeyId.optional(), search: external_exports.string().max(120).optional(), role: roleId.optional(), offset: external_exports.number().int().nonnegative().optional() },
+    description: "Use journey_readiness before preparing accounts. When asked to show a journey, give the owner its direct link even before the first check. Optional compare adds a separate saved alternative to that page. Start here for a blind check. Search by goal or ID. Give each fresh visitor only the role, goal and current screen. Never show previous results. Read prerequisite legs separately.",
     run: async (a, c) => {
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs");
       if (!r.ok) return bad(r.error);
       const q = (a.search ?? "").toLowerCase(), offset = a.offset ?? 0;
+      const compare = a.compare && r.data.jobs.some((x) => x.id === a.compare && !x.archived) ? a.compare : null;
+      const link = (id) => appUrl() + p(c.projectId).replace("/api/projects/", "/p/") + "/journeys/" + enc2(id) + (compare && id !== compare ? "?compare=" + enc2(compare) : "");
       const matches = (r.data.jobs ?? []).filter((j) => !j.archived && (!a.role || j.role === a.role) && (j.id.toLowerCase() === q || j.goal.toLowerCase().includes(q)));
       return ok(json({
         hostedBrowser: c.staging ? stagingBrowser : hostedBrowser,
         version: r.data.version,
         count: matches.length,
         nextOffset: matches.length > offset + 20 ? offset + 20 : null,
-        journeys: matches.slice(offset, offset + 20).map((j) => ({ id: j.id, role: j.role, goal: untrusted(j.goal), devices: j.devices ?? ["computer"], after: j.chain?.after }))
+        journeys: matches.slice(offset, offset + 20).map((j) => ({ id: j.id, link: link(j.id), role: j.role, goal: untrusted(j.goal), devices: j.devices ?? ["computer"], after: j.chain?.after }))
       }));
     }
   },
@@ -23717,7 +23719,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.22.0";
+var VERSION = "2.22.1";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
