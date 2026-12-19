@@ -23,7 +23,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.21.4";
+export const VERSION = "2.21.5";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -147,6 +147,34 @@ function explainHttpError(status: number, body: string, scope: string, retryAfte
   return `${GENERIC_ERROR} (HTTP ${status})`;
 }
 
+// The protected browser deliberately returns codes only. Do not forward driver text.
+const walkReasons = new Map<string, string>([
+  ["needs_test_account", "No matching test account. Check the journey role in Test accounts."],
+  ["test_account_rejected", "The site rejected this role's test login. Do not retry sign-in."],
+  ["test_account_not_signed_in", "Sign-in is unconfirmed. Verify this role in Test accounts."],
+  ["test_account_not_supported", "This sign-in method is unsupported. Review the role's login method."],
+  ["test_account_not_for_agents", "This role has not been approved for agent use. Check Test accounts."],
+  ["test_account_frozen", "The account belongs to a different website. Check the test environment."],
+  ["test_accounts_unavailable", "Protected sign-in is unavailable. Leave the walk untested."],
+  ["test_account_in_use", "Another test is using this login. Wait for it to finish."],
+  ["account_busy", "The browser or account is busy. Wait before continuing. Do not open another session."],
+  ["refresh_journeys", "The list changed. Refresh journeys before starting a new walk."],
+  ["unknown_walk", "Check the journey ID, device and archived prerequisites."],
+  ["environment_paused", "The owner paused this test environment."],
+  ["check_test_environment", "Check the test environment for this exact website."],
+  ["confirm_test_environment", "The test environment needs confirmation."],
+  ["site_not_enabled", "Check the exact approved site and browser availability for this product."],
+  ["public_walk_only", "This signed-out walk cannot sign in. Check the access mode."],
+  ["owner_key_required", "Check the connection's read and run permissions."],
+  ["invalid_step", "Check the step and the original walk parameters."],
+  ["walk_expired", "This browser session ended. Start a fresh attempt and keep the previous one inconclusive."],
+  ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission."],
+  ["runner_unavailable", "The browser service is unavailable. Stop this walk and keep the result inconclusive."],
+  ["walk_unavailable", "The browser did not respond. Stop this walk. Do not repeat a submission."],
+  ["invalid_frame", "The screen could not be verified. Stop this walk and keep the result inconclusive."],
+  ["runner_identity_unavailable", "RevealWhy could not reach its protected browser. Try later."],
+]);
+
 async function apiCall(
   path: string,
   scope: string,
@@ -184,6 +212,23 @@ async function apiCall(
     return KEY_VIA === "sign_in"
       ? { ok: false, error: "RevealWhy no longer accepts the key this session got from sign_in (it was revoked or expired). Call sign_in to sign in again." }
       : { ok: false, error: "RevealWhy no longer accepts the key this session got from start_free (it was revoked or expired). Call start_free to connect again." };
+  }
+  if (res.status === 403 && scope === "write:jobs" && method === "PUT" && path.endsWith("/jobs")) {
+    return { ok:false, error:"RevealWhy denied this catalog change. Keep the draft locally. Check sign_in_status for permission to add and edit journeys. Saving results is a separate permission. Do not start another sign-in without the owner's request." };
+  }
+  if (!res.ok && method === "POST" && path.endsWith("/test-accounts")) {
+    let code: unknown;
+    try { code = JSON.parse(payload)?.code; } catch { /* No response details. */ }
+    if (code === "role_exists") return {ok:false, error:"This role is already saved on this test copy. Nothing was replaced. Verify the existing login first."};
+    if (code === "reuse_unavailable" || code === "reuse_not_allowed")
+      return {ok:false, error:"Nothing saved. Reuse requires account setup and testing access, plus an approved agent login on the same sign-in page. Never paste passwords into chat."};
+  }
+  if (!res.ok && path.endsWith("/jobs/walk")) {
+    let code: unknown;
+    try { code = JSON.parse(payload)?.code; } catch { /* Fall back to the HTTP status. */ }
+    if (typeof code === "string" && walkReasons.has(code))
+      return { ok: false, error: walkReasons.get(code) + " (" + code + ")" };
+    if (res.status === 409) return { ok: false, error: "Walk interrupted (409). Cause unknown. Do not assume a missing account or a product failure." };
   }
   if (!res.ok) return { ok: false, error: explainHttpError(res.status, payload, scope, res.headers.get("retry-after")) };
   try {

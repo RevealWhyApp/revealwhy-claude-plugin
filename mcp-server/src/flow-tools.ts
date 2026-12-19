@@ -491,13 +491,25 @@ const setup: FlowTool[] = [
       role: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).describe("A short name for the account, e.g. \"guest\" or \"visitor-1\""),
       sign_in_url: z.string().min(1).max(500).describe("The sign-in page on that test copy"),
       username: z.string().min(3).max(320).describe("The account's user name (on RevealWhy's own beta: a test mailbox address)"),
-      password: z.string().min(8).max(1000).describe("The account's password. Sealed by RevealWhy and never shown again"),
+      password: z.string().min(8).max(1000).optional().describe("Only from the owner's secret store"),
+      reuse_from_role: z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional().describe("An existing agent-approved role on this exact test copy whose password the owner explicitly asked to reuse"),
     },
-    description: "Step 4. Adds a test account on a test copy, with a login you already hold from the owner's secret store, so test visitors can sign in. Only with a key the owner gave the make-test-accounts permission. It adds a new account; a login a person added is never changed by an agent. Never ask a person to type or paste a password into the chat: use make_tester for an account RevealWhy makes itself. The user name and password are sealed by RevealWhy and never returned.",
-    run: async (a, c) => fromApi(
-      await c.api(`${p(c.projectId)}/test-accounts`, "POST", { environment_id: a.environment_id, kind_id: a.kind_id, role: a.role, sign_in_url: a.sign_in_url, username: a.username, password: a.password }),
-      (d) => json({ role: d?.role, kind_id: d?.kind_id, environment_id: d?.environment_id, sign_in_url: d?.sign_in_url, note: "Added. RevealWhy keeps the user name and password sealed; they are never shown." }),
-    ),
+    description: "Save a login for an existing test user. Use the exact journey role ID. If the owner says same password, name one known matching role in reuse_from_role. Never request the password in chat, try multiple accounts or overwrite a login. This saves one independent encrypted copy. It does not register anyone or verify sign-in.",
+    run: async (a, c) => {
+      if (!!a.password === !!a.reuse_from_role || a.role === a.reuse_from_role)
+        return bad("Provide either an existing source role or a password from the owner's secret store. Never paste passwords into chat.");
+      const r = await c.api(`${p(c.projectId)}/test-accounts`, "POST", {
+        environment_id: a.environment_id, kind_id: a.kind_id, role: a.role, sign_in_url: a.sign_in_url,
+        username: a.username, ...(a.reuse_from_role ? { reuse_from_role: a.reuse_from_role } : { password: a.password }),
+      });
+      if (!r.ok) return bad(r.error);
+      const d = r.data;
+      if (d?.role !== a.role || d?.environment_id !== a.environment_id || d?.kind_id !== a.kind_id)
+        return bad("Could not confirm the saved role and test copy. Check Test accounts before retrying.");
+      return ok(json({ saved: true, role: d.role, kind_id: d.kind_id, environment_id: d.environment_id,
+        sign_in_url: d.sign_in_url, agents_may_use: d.agents_may_use === true,
+        note: "Saved. Sign-in remains unverified. Check this role with a protected walk and stop it before reporting success." }));
+    },
   },
   {
     name: "list_testers", title: "RevealWhy testers", scope: "write:accounts", write: false, input: {},
@@ -608,10 +620,15 @@ const work: FlowTool[] = [
       const session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
       const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
-      if(!r.ok)return bad(r.error);
+      if (!r.ok) {
+        const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
+        if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc(c.projectId) + "/setup/accounts). Do not request another plugin key.");
+        const uncertain = a.step.action === "start" && /within 60 s|walk_unavailable|invalid_frame|runner_unavailable/.test(r.error);
+        return bad(r.error + (uncertain ? " Use this session for stop only: " + session : ""));
+      }
       if(r.data.stopped)return ok("Walk closed.");
       const image=r.data.image;
-      if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo")||image.length>8000000)return bad("Missing screen. Stop this walk.");
+      if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo")||image.length>8000000)return bad("Missing screen. Stop this walk with session " + session);
       return {text:json({session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
     }
   },
@@ -667,7 +684,7 @@ const jobs: FlowTool[] = [
         if (c.now() - held.readAt > JOB_LIST_HOLD_MS) { heldJobLists.delete(held.id); return bad("That preview is more than 30 minutes old. Call import_jobs with the text again."); }
         heldJobLists.delete(held.id); // a preview is saved once (a refused save is previewed again)
         const r = await call(`${p(c.projectId)}/jobs`, "PUT", { base_version: held.baseVersion, ...held.list, source: held.source });
-        if (!r.ok) return bad(`${r.error} Nothing was saved. Call import_jobs with the text again to preview it against the list as it is now.`);
+        if (!r.ok) return bad(`${r.error} Nothing was saved. ${held.source === "drafted" ? "Keep the new legs as a draft. After resolving the issue, preview the additions again with plan_journey." : "Call import_jobs with the text again to preview it against the list as it is now."}`);
         return ok(json({ saved: true, version: r.data?.version, jobs: held.list.jobs.length, next: "Saved. list_jobs shows each job with its latest check." }));
       }
       if (!a.text) return bad("Give the jobs as text (first call), or a preview_id with confirm: true (second call).");
@@ -696,7 +713,8 @@ const jobs: FlowTool[] = [
         goal: j.goal ? untrusted(j.goal) : null,
         role: j.role,
         in_list: j.in_list,
-        latest: j.latest ? { checked_at: j.latest.checked_at, release_no: j.latest.release_no, verdicts: (j.latest.verdicts ?? []).map((v: any) => ({ route: v.route, device: v.device, verdict: VERDICT_SAY[v.verdict] ?? v.verdict })) } : null,
+        latest: j.latest ? { checked_at: j.latest.checked_at, release_no: j.latest.release_no, verdicts: (j.latest.verdicts ?? []).map((v: any) => ({ route: v.route, device: v.device, verdict: VERDICT_SAY[v.verdict] ?? v.verdict,
+          ...(["agent","simulation","participant","session"].includes(v.by) ? { by: v.by } : {}) })) } : null,
         trend: (j.trend ?? []).map((t: any) => VERDICT_SAY[t.verdict] ?? t.verdict),
         open: j.open,
       })),
