@@ -575,7 +575,12 @@ const hostedBrowser = {
   mode: "look", canChangeSite: false, canSend: false,
   guidance: "Protected walks can inspect screens and use stored sign-in only. For full testing on an eligible verified copy use sign_in with test_staging and site once. Do not request setup, account or editing rights to fix this. Report unobserved writes and delivery as untested. A preview is not delivery."
 };
-const stagingBrowser={mode:"staging",canChangeSite:true,canSend:true,guidance:"Set requiresSiteWrite=true on every step including stop. Use recipient by role for approved test inboxes only. Prove delivery with a matching message."};
+// This receipt records consent only. The deployed hosted runner enforces
+// JC_NO_SEND and has no site-specific create rules. Never infer delivery from a grant.
+const stagingBrowser={
+  mode:"staging", stagingApproved:true, canChangeSite:false, canSend:false,
+  guidance:"Staging access is approved. The hosted runner has no approved write route for this site. Inspect the flow with requiresSiteWrite=true on each step including stop. A test address can be filled by role. Report submission and delivery as blocked. Do not reconnect or substitute a preview."
+};
 const work: FlowTool[] = [
   {
     name:"find_journeys",title:"Find saved journeys without revealing earlier outcomes",scope:"read:job_check",write:false,
@@ -616,7 +621,7 @@ const work: FlowTool[] = [
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
-    input:{requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+    input:{requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
         z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
@@ -626,6 +631,8 @@ const work: FlowTool[] = [
       ])},
     description:"Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
+      if (a.requiresDelivery && a.step.action==="start" && c.staging && !stagingBrowser.canSend)
+        return bad(json({started:false,reason:"delivery_unavailable",hostedBrowser:stagingBrowser,next:"Keep the existing connection. Verify the protected send route and test mailbox routing. Only inspect the UI separately."}));
       if (a.requiresSiteWrite && !c.staging && a.step.action!=="stop")
         return bad(json({started:false,reason:"browser_read_only",hostedBrowser,next:"Use an isolated test environment with a verified test inbox for the full check. Keep any read-only inspection separate."}));
       const session=a.step.action==="start"?randomUUID():a.session;
