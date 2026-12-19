@@ -10,6 +10,8 @@ The assistant can use `add_test_account` with `reuse_from_role`. The source must
 
 > Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
 
+Run `journey_readiness` with the site and catalog version before testing. Page through the results or supply a journey ID to check its chain. Readiness reports prerequisites only. Keep inspections separate from completed journeys.
+
 Use `find_journeys` to reuse an active goal. When missing, use `plan_journey` to preview goals, roles, handovers and success criteria. Confirm the preview before saving with `import_jobs`. Confirm the product, exact site and granted permissions before walking. Give each fresh visitor only a role, goal and current screen. Never supply code, past findings, expected controls or a route. Use `walk_journey` for protected browser steps and always stop the session. A login signal alone proves neither account access nor success. Keep the same request across handovers. Report missing access separately from product failures. Do not send mail, create accounts or enter passwords during a blind walk.
 
 > Prepare a user test of this journey for three friends. Give me the links to send myself.
@@ -50,7 +52,7 @@ of just those steps. The problem closes, or it comes back.
 ## What's included
 
 <!-- generated:tools -->
-**114 MCP tools**: 64 read-only, 45 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:jobs` or `write:recording` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
+**115 MCP tools**: 65 read-only, 45 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:jobs` or `write:recording` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
 
 | Tool | What it does | Access |
 |---|---|---|
@@ -157,6 +159,7 @@ of just those steps. The problem closes, or it comes back.
 | `list_test_issues` | Problems found | read (`read:findings`) |
 | `get_test_issue` | One problem found | read (`read:findings`) |
 | `why_could_not_tell` | Why a goal could not be told | read (`read:findings`) |
+| `journey_readiness` | Check what can run | read (`run:tests`) |
 | `find_journeys` | Find saved journeys without revealing earlier outcomes | read (`read:job_check`) |
 | `list_jobs` | The product's jobs and their latest checks | read (`read:job_check`) |
 | `get_latest_results` | The latest job check, short | read (`read:job_check`) |

@@ -41,10 +41,12 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (114: 64 read-only, 45 writes, 5 that connect without a key)
+## Tools (115: 65 read-only, 45 writes, 5 that connect without a key)
 ## Start with a situation
 
 > Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
+
+Run `journey_readiness` with the site and catalog version before testing. Page through the results or supply a journey ID to check its chain. Readiness reports prerequisites only. Keep inspections separate from completed journeys.
 
 Use `find_journeys` to reuse an active goal. When missing, use `plan_journey` to preview goals, roles, handovers and success criteria. Confirm the preview before saving with `import_jobs`. Confirm the product, exact site and granted permissions before walking. Give each fresh visitor only a role, goal and current screen. Never supply code, past findings, expected controls or a route. Use `walk_journey` for protected browser steps and always stop the session. A login signal alone proves neither account access nor success. Keep the same request across handovers. Report missing access separately from product failures. Do not send mail, create accounts or enter passwords during a blind walk.
 
