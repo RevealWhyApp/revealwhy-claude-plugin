@@ -41,12 +41,16 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (121: 69 read-only, 47 writes, 5 that connect without a key)
+## Tools (122: 70 read-only, 47 writes, 5 that connect without a key)
 
 Use `journey_episode` for a protected evidence link, `journey_story` to trace roles and alternatives, `prepare_journey` before walking a chain, `review_journey` after saving and `journey_notion` or `journey_github` for reviewed exports.
 ## Start with a situation
 
 > Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.
+
+Use `journey_activity` to see access requests, automatic blocks and browser starts and stops for this local connection and saved journey. Each approval link counts once. The metric excludes questions outside the plugin. Hashed local event files next to the credentials are pruned on read after 30 days. Delete the journey-activity directory to clear local statistics.
+
+For an explicitly requested full staging test, pass `complete=true` to `walk_journey` on start. Keep its session in the same MCP process. Use `sign_in_status` with `wait=true` after showing an approval link. Optional advanced controls are `REVEALWHY_WALK_POLICY=inspect_only` to restrict the MCP walker to inspection, or `no_access_requests` to prevent it requesting access on start. Server permissions always apply.
 
 Run `journey_readiness` with the site and catalog version before testing. Page through the results or supply a journey ID to check its chain. Readiness reports prerequisites only. Keep inspections separate from completed journeys.
 

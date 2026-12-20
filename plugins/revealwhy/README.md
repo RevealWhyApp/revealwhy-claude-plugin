@@ -52,7 +52,7 @@ of just those steps. The problem closes, or it comes back.
 ## What's included
 
 <!-- generated:tools -->
-**121 MCP tools**: 69 read-only, 47 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `journey_notion`, `journey_github`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:tickets` or `write:jobs` or `write:recording` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
+**122 MCP tools**: 70 read-only, 47 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `journey_notion`, `journey_github`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:tickets` or `write:jobs` or `write:recording` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
 
 | Tool | What it does | Access |
 |---|---|---|
@@ -161,6 +161,7 @@ of just those steps. The problem closes, or it comes back.
 | `list_test_issues` | Problems found | read (`read:findings`) |
 | `get_test_issue` | One problem found | read (`read:findings`) |
 | `why_could_not_tell` | Why a goal could not be told | read (`read:findings`) |
+| `journey_activity` | Review journey interruptions | read (`read:job_check`) |
 | `journey_episode` | Open the exact issue behind a RevealWhy link | read (`read:job_check`) |
 | `journey_story` | Trace a journey across roles, devices and saved checks | read (`read:job_check`) |
 | `prepare_journey` | Prepare a fresh journey or recheck | read (`read:job_check`) |
@@ -299,3 +300,9 @@ needs the project owner's approval, so the API answers `403 owner_confirm_requir
 opens to confirm.
 
 MIT licensed · [revealwhy.com](https://revealwhy.com)
+
+## Running with fewer interruptions
+
+Ask for a complete test on an approved staging site. The plugin checks capabilities and uses the same browser mode until that walk stops. For inspection only, say “Look only”. You can also restrict the MCP walker locally with REVEALWHY_WALK_POLICY=inspect_only or prevent automatic access requests on walk start with REVEALWHY_WALK_POLICY=no_access_requests.
+
+Ask “How often did this journey need access?” to review local browser starts, blocked starts and distinct access requests from full walk starts. These counts exclude separate chat questions, manual sign-ins and approval requests outside the walker. Event files contain timestamps and categories under hashed names in the journey-activity folder next to the credentials. Reports cover the last 30 days and prune older entries on read. Delete that folder to clear them.

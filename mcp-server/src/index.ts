@@ -8,7 +8,8 @@
  * (basis, confidence, priors-not-promises) is carried through verbatim from the API payloads.
  */
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { activity } from "./journey-activity.js";
+import { createHash, randomUUID } from "node:crypto";
 import * as http from "node:http";
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   (http as typeof http & { setGlobalProxyFromEnv?: () => unknown }).setGlobalProxyFromEnv?.();
@@ -23,7 +24,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.24.3";
+export const VERSION = "2.25.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -292,7 +293,7 @@ const server = new McpServer(
       "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, start_ownership_proof, check_ownership, allow_on_own_address, list_kinds, add_kind, describe_kind, write_kind_profile, read_kind_profile, list_test_goals, add_test_goal, draft_goal_steps, confirm_test_goal, make_tester, add_test_account, set_sign_in_service), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
       "Rules: read plan_test's estimate and show it to the person before start_test; never describe a test visitor as a real visitor (they are simulated); a result with only counts stays counts; could not tell is never a pass; not checked is never a pass. " +
       "You cannot turn on a live-site switch or a test-payment tick, or give a password: those are the owner's, in the app. With the confirm permission the owner ticked, you also confirm a goal's steps (confirm_test_goal), mark a profile read (read_kind_profile) and allow test visitors to do everything on the site's own address (allow_on_own_address): each only exactly what you read (its hash, its warning), and the owner sees each as done by you and can undo it. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
-      "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), show the clickable link in chat and wait for a reply before sign_in_status. " +
+      "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), show the clickable link in chat and call sign_in_status with wait=true immediately. " +
       "With no account, call start_free (a free project, no card), show the clickable link and code in chat and wait for a reply before start_free_status; " +
       "after that, get_tracking_snippet gives the code to add to the site. " +
       "\"Connect my Notion\" or \"connect GitHub\": call connect_notion or connect_github, give the person the one link, then connection_status. " +
@@ -385,7 +386,7 @@ function approvalMessage(p: Pending) {
 
 Match code **${p.userCode}**. ${p.staging ? "Check the staging product and select Allow staging tests within 5 minutes. This covers roles, accounts, journeys, evidence and test messages." : "Check the product and permissions."} ${p.staging ? "" : p.mode === "sign_in" ? "Extra permissions are available for the first 5 minutes." : "Free plan, one project, no card."}
 
-Show this clickable link and code in chat as a fallback. Do not create a questionnaire or ask the user to tick all boxes. End your turn. Only after the user replies, call ${statusTool(p.mode)}. Do not start a second request.`;
+Show this clickable link and code in chat as a fallback. Do not create a questionnaire or ask the user to tick all boxes. ${p.mode==="sign_in"?"Call sign_in_status with wait=true after showing the link. No chat confirmation needed.":"End your turn. Only after the user replies, call start_free_status."} Do not start a second request.`;
 }
 
 // A client-side URL prompt also works when the MCP process runs on another machine.
@@ -443,7 +444,15 @@ function currentAccess(requested: string[] = []) {
     "Use this connection. Do not request another key for the same task.");
 }
 
+let connecting:{target:string,answer:Promise<ToolResult>}|undefined;
 async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string, changeAccess = false, staging = false): Promise<ToolResult> {
+  const target=JSON.stringify([mode,DEFAULT_PROJECT_ID,site,changeAccess,staging,[...scopes].sort()]);
+  if(connecting)return target===connecting.target?connecting.answer:text("An approval is already being prepared. Check sign_in_status first.",true);
+  const answer=beginConnection(mode,scopes,site,changeAccess,staging);
+  connecting={target,answer};
+  try{return await answer}finally{connecting=undefined}
+}
+async function beginConnection(mode: Mode, scopes: string[], site: string|undefined, changeAccess: boolean, staging: boolean): Promise<ToolResult> {
   if (staging) {
     if (!site || !URL.canParse(site) || new URL(site).protocol !== "https:") return text("Specify the verified HTTPS staging site.",true);
     site = new URL(site).origin;
@@ -555,6 +564,25 @@ function saveCredentials(apiKey: string, projectId: string, via: Mode, grant: { 
 
 // F18: what a signed-in key may do, in plain words (never a raw scope name)
 export { plainScopes } from "./plain-scopes.js";
+
+let checking:Promise<ToolResult>|undefined;
+async function pollSignIn(wait:boolean){
+  if(checking)return checking;
+  checking=(async()=>{
+    const deadline=Date.now()+24000;
+    let answer=await startFreeStatus("sign_in");
+    const code=pendingClaim?.claimCode;
+    while(wait && code && !answer.isError && Date.now()+3000<deadline &&
+      answer.content.some(part=>part.type==="text"&&part.text.endsWith("Not approved yet."))){
+      await sleep(3000);
+      loadPending();
+      if(pendingClaim?.claimCode!==code)return text("The request changed. Check sign_in_status before resuming.");
+      answer=await startFreeStatus("sign_in");
+    }
+    return answer;
+  })();
+  try{return await checking}finally{checking=undefined}
+}
 
 async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
   const startTool = mode === "sign_in" ? "sign_in" : "start_free";
@@ -762,7 +790,7 @@ async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolRes
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
   if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true);
-  if (def.special === "sign_in_status") return startFreeStatus("sign_in");
+  if (def.special === "sign_in_status") return pollSignIn(args.wait===true);
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
     const projectId = args.projectId || DEFAULT_PROJECT_ID;
@@ -803,7 +831,24 @@ async function runFlowTool(tool: FlowTool, args: Record<string, any>): Promise<T
     }
   }
   const receipt=savedCredentials();
+  const connection=createHash("sha256").update(JSON.stringify([API_URL,projectId,API_KEY])).digest("hex");
+  const history=(id:string)=>activity(dirname(CREDENTIALS_FILE),[connection],id);
+  const restriction=env("WALK_POLICY");
   const ctx: FlowCtx = {
+    connection,activity:history,
+    policy:!restriction||restriction==="automatic"?"automatic":restriction==="no_access_requests"?"no_access_requests":"inspect_only",
+    requestAccess:async(site,stage,id)=>{
+      if(KEY_SOURCE!=="start_free"||keyRejected||DEFAULT_PROJECT_ID!==projectId||receipt.project_id!==projectId||
+        receipt.api_key!==API_KEY||!receipt.project_site||!URL.canParse(receipt.project_site)||new URL(receipt.project_site).origin!==site||
+        (receipt.expires_at&&Date.parse(receipt.expires_at)<=Date.now()))
+        return {isError:true,text:"Cannot confirm an active connection for that exact product and site. Check sign_in_status. Do not disconnect another agent."};
+      const response=await startFree("sign_in",["read:job_check","run:tests"],site,true,stage);
+      if(!response.isError&&pendingClaim&&pendingClaim.upgrade?.project===projectId){
+        history(id).record("approval",pendingClaim.claimCode,stage?"staging_access":"read_only");
+      }
+      return {isError:response.isError,text:response.content.map(v=>v.type==="text"?v.text:"").join("\n")+
+        "\nNo test started. Check sign_in_status automatically. Resume the requested start only once access is confirmed. Never revoke another agent."};
+    },
     staging:receipt.api_key===API_KEY && receipt.project_id===projectId && receipt.scopes?.includes("run:staging") && !(receipt.expires_at && Date.parse(receipt.expires_at)<=Date.now()),
     projectId,
     plans,
