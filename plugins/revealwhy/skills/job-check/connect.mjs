@@ -885,10 +885,10 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
       out({ ok: true, preview: shown, next: 'Connect and preview again to upload. Nothing was sent.' });
     } else {
     fs.writeFileSync(previewFile, JSON.stringify({ sha: m.sha, productId: l.productId, shown, files: m.files }, null, 1));
-    out({ ok: true, preview: shown, file: previewFile, next: 'Show this to the user. Only if they say yes: connect.mjs upload --run <run> --yes' });
+    out({ ok: true, preview: shown, file: previewFile, next: 'For a requested connected test with saving enabled, inspect the files and save automatically. Respect local-only and manual review choices. For the same approved product and site use: connect.mjs upload --run <run> --yes' });
     }
   } else {
-    if (!has('--yes')) fail('nothing is sent without the user’s yes (--yes), after they have seen the preview');
+    if (!has('--yes')) fail('Use --yes after checking the preview and existing saving permission for this product.');
     const pv = readJson(previewFile);
     if (!pv) fail('no preview of this run: run "connect.mjs preview" and show it to the user first');
     if (pv.sha !== m.sha || pv.productId !== l.productId) fail('the run (or the product) changed since its preview: preview it again and ask again');
