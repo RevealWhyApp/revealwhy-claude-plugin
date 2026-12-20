@@ -24,7 +24,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.26.0";
+export const VERSION = "2.27.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -173,6 +173,12 @@ const walkReasons = new Map<string, string>([
   ["choose_receiving_role","Several roles can receive this request. Choose the intended role from prepare_journey. Do not copy addresses from the site."],
   ["missing_test_inbox","Check that the recipient role has an active agent-approved test inbox on this staging environment."],
   ["staging_consent_required","Check sign_in_status. Use sign_in with test_staging=true and this exact site once if the owner requested staging actions."],
+  ["walk_identity_blocked", "The browser blocked a sign-in request. Check the trusted provider for this exact site. Keep the saved account."],
+  ["walk_policy_blocked", "A request was outside the test scope. Check the test record and recipient. Never repeat an uncertain submission."],
+  ["walk_timeout", "The page took too long. The previous action is unconfirmed."],
+  ["walk_driver_error", "The browser lost the action result. Check the current screen before continuing."],
+  ["walk_frame_missing", "The screen was unavailable. The action may have succeeded."],
+  ["walk_action_refused", "The browser could not perform that step. Check which controls are visible."],
   ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission. A blocked action is inconclusive. Keep the existing connection."],
   ["runner_unavailable", "The browser service is unavailable. Stop this walk and keep the result inconclusive."],
   ["walk_unavailable", "The browser did not respond. Stop this walk. Do not repeat a submission."],
@@ -289,7 +295,7 @@ const server = new McpServer(
       "(writes need a write:findings key). Never describe a fix as working until its status is verified. " +
       "A/B tests and user tests you create are drafts: tell the person the owner starts them in RevealWhy; nothing reaches visitors " +
       "or participants before that. Label predict_attention output Predicted and screen_variants output a simulated check (an AI walk-through), never measured. " +
-      "For a situation in the user’s own words use find_journeys before reading any findings. If absent, plan_journey with the sender and recipient tied to one record. Confirm and save with import_jobs. Use walk_journey from a fresh visitor per role and device. An alternative path never proves a fix. Stop all sessions. Offer create_journey_study for human tests. Only share confirmed findings through the configured tracker with permission. " +
+      "For a new product or a request to discover users or jobs, use find_journeys with discover=true. Follow the planning brief even for an empty list. For a situation in the user’s own words use find_journeys before reading any findings. If absent, plan_journey with the sender and recipient tied to one record. Confirm and save with import_jobs. Use walk_journey from a fresh visitor per role and device. An alternative path never proves a fix. Stop all sessions. Offer create_journey_study for human tests. Only share confirmed findings through the configured tracker with permission. " +
       "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, start_ownership_proof, check_ownership, allow_on_own_address, list_kinds, add_kind, describe_kind, write_kind_profile, read_kind_profile, list_test_goals, add_test_goal, draft_goal_steps, confirm_test_goal, make_tester, add_test_account, set_sign_in_service), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
       "Rules: read plan_test's estimate and show it to the person before start_test; never describe a test visitor as a real visitor (they are simulated); a result with only counts stays counts; could not tell is never a pass; not checked is never a pass. " +
       "You cannot turn on a live-site switch or a test-payment tick, or give a password: those are the owner's, in the app. With the confirm permission the owner ticked, you also confirm a goal's steps (confirm_test_goal), mark a profile read (read_kind_profile) and allow test visitors to do everything on the site's own address (allow_on_own_address): each only exactly what you read (its hash, its warning), and the owner sees each as done by you and can undo it. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
