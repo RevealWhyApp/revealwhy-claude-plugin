@@ -30,6 +30,14 @@ for(const step of r.steps) {
   b.onclick=()=>{clearMark();view.goto(Math.max(1,step.at-first),false)};
   document.querySelector('nav').append(b);
 }
+for(const event of r.signals??[]){
+  if(event.at<first||event.at>r.frames.at(-1).timestamp) continue;
+  const b=document.createElement('button');
+  b.textContent=event.kind+' · '+((event.at-first)/1000).toFixed(1)+'s';
+  b.onclick=()=>{clearMark();view.goto(Math.max(1,event.at-first-1000),true)};
+  document.querySelector('#signals').append(b);
+  document.querySelector('#technical').hidden=false;
+}
 const list=document.querySelector('#list');
 const names={h1:'Title',h:'Heading',p:'Paragraph',img:'Image',link:'Link',button:'Button'};
 for(const row of r.metrics.blocks){
@@ -74,6 +82,8 @@ body{max-width:1366px;margin:16px auto;padding:0 16px}p{color:#474b63;line-heigh
 </style><strong>RevealWhy · Journey recording</strong>
 <p>${record.truncated?'Partial recording · ':''}Local browser check · Inputs masked · External assets blocked</p>
 <main></main><nav aria-label="Jump to step"></nav><div id="marker" hidden></div>
+<section hidden id="technical"><h2>What happened in the browser?</h2>
+<p>Play from just before an error. A nearby error may be unrelated to the problem.</p><nav id="signals"></nav></section>
 <h2>What was on screen?</h2>
 <p>Choose a block to see its last change in position or size, or its clearest view. Visible time counts active intervals with at least half the block in view. Only fully visible bounds at the same scroll position are compared.</p>
 <p>Blocks may group repeated items. Outlines are approximate. Visibility does not show where a person looked. <span id="limit"></span></p>
@@ -81,15 +91,35 @@ body{max-width:1366px;margin:16px auto;padding:0 16px}p{color:#474b63;line-heigh
 <script>${js}</script></html>`;
 }
 
-export async function beginWalk({context,page,origin,values,out,attached=false}) {
+export async function beginWalk({context,page,origin,values,out,attached=false,rewind=false}) {
   const viewport = page.viewportSize();
   if (!viewport || !/^https?:/.test(origin)) return null;
-  const handle = await startRecording(context, {pluginOrigin:origin,pluginViews,viewport,values,caps:{bytes:16*1024*1024,frames:50000}});
+  const handle = await startRecording(context, {rewind,pluginOrigin:origin,pluginViews,viewport,values,caps:{bytes:16*1024*1024,frames:50000}});
   if (!handle) return null;
   if (attached) await attachRecording(page, origin, pluginViews);
+  // Keep only categories from the main page. Never capture URLs, headers, messages or bodies.
+  const signals=[];
+  const note=kind=>{
+    try {
+      if(new URL(page.url()).origin!==origin)return;
+      signals.push({kind,at:Date.now()});
+      if(signals.length>100)signals.shift();
+    } catch {}
+  };
+  const response=r=>{
+    try {
+      if(r.status()>=400 && r.status()<=599 && r.frame()===page.mainFrame() && new URL(r.url()).origin===origin)
+        note('HTTP '+r.status());
+    } catch {}
+  };
+  const error=()=>note('Page error');
+  page.on('response',response);
+  page.on('pageerror',error);
   return {
     step: (n,url) => handle.step(n,url),
     async save(current) {
+      page.off('response',response);
+      page.off('pageerror',error);
       // Flush the final batch before cleanup or browser shutdown.
       await current.evaluate(() => { window.__rwFlushWalk?.(); });
       await handle.drain();
@@ -102,10 +132,11 @@ export async function beginWalk({context,page,origin,values,out,attached=false})
       const json = join(out,'journey.rrweb.gz'), html = join(out,'journey.html');
       if (existsSync(metrics)||existsSync(json)||existsSync(html)) return {saved:false,reason:'Use a fresh walk folder'};
       const options = {mode:0o600,flag:'wx'};
-      writeFileSync(html,offlinePlayer(rec),options);
+      const local=signals.filter(e=>e.at>=rec.frames[0].timestamp && (!rewind||e.at>=end-120000));
+      writeFileSync(html,offlinePlayer({...rec,signals:local}),options);
       writeFileSync(json,gzipSync(JSON.stringify(rec)),options);
       writeFileSync(metrics,JSON.stringify(rec.metrics,null,2),options);
-      return {saved:true,html,metrics,events:rec.frames.length,truncated:rec.truncated};
+      return {saved:true,html,metrics,signals:local,events:rec.frames.length,truncated:rec.truncated};
     }
   };
 }

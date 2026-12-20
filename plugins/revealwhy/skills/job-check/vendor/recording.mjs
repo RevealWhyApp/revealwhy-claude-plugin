@@ -79,6 +79,21 @@ class RecordingTail {
     for (let j = from; j < this.frames.length; j++) b += this.frames[j].size;
     return b > this.maxBytes * RECORDING_PIECE_SHARE || this.frames.length - from > this.maxFrames * RECORDING_PIECE_SHARE;
   }
+  /** Rewind must start at a replayable snapshot inside the requested window. */
+  expireBefore(cut) {
+    if (!this.frames.length || this.frames[0].at >= cut) return;
+    const i = this.frames.findIndex((entry, n) => entry.at >= cut && entry.start && this.startsPiece(n));
+    const removed = this.frames.splice(0, i < 0 ? this.frames.length : i);
+    for (const entry of removed) this.bytes -= entry.size;
+    this.cut = true;
+    if (i < 0) {
+      this.pending = null;
+      this.lastStartAt = Number.NEGATIVE_INFINITY;
+    }
+  }
+  needsCheckpoint(now) {
+    return now - this.lastStartAt >= 1e4;
+  }
   /**
    * Drop the frames Node took at or after `cut` (a retract), the held address whatever its age (second review: never
    * paired with a snapshot from after a pause), and any address left with no snapshot; the next page address may begin
@@ -780,6 +795,12 @@ async function startRecording(ctx, o) {
   try {
     const tail = new RecordingTail(o.caps?.bytes ?? RECORDING_MAX_BYTES, o.caps?.frames ?? RECORDING_MAX_FRAMES);
     const steps = [];
+    const expire = () => {
+      if (!o.rewind) return;
+      const cut = Date.now() - 12e4;
+      tail.expireBefore(cut);
+      while (steps.length && steps[0].at < cut) steps.shift();
+    };
     let pieceAskedAt = Number.NEGATIVE_INFINITY;
     let waitingPiece = false;
     let afterMeta = false;
@@ -904,7 +925,9 @@ async function startRecording(ctx, o) {
           tail.dropLastStart();
           toGap();
         }
-        if (tail.wantsPiece(Date.now())) askPiece(page);
+        expire();
+        if (o.rewind && !tail.frames.length) toGap();
+        if (tail.wantsPiece(Date.now()) || o.rewind && tail.needsCheckpoint(Date.now())) askPiece(page);
       } catch (e) {
         poison(e instanceof Error && e.message === "secret field" ? "a frame held a secret field" : "a frame the scrub could not keep");
       }
@@ -923,6 +946,7 @@ async function startRecording(ctx, o) {
       finish() {
         try {
           if (poisoned) return null;
+          expire();
           if (!tail.frames.length) {
             why = "no frame was kept (every page of the walk was one we never record, or each was retracted)";
             return null;
