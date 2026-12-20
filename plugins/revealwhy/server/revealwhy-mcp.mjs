@@ -24322,7 +24322,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.27.1";
+var VERSION = "2.27.2";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -24344,7 +24344,7 @@ var DEFAULT_PROJECT_ID = KEY_SOURCE === "start_free" ? clean(saved.project_id) |
 var keyRejected = false;
 var FINDINGS_FIXTURE = env("FINDINGS_FIXTURE");
 var MAX_CHARS = Number(env("MAX_RESPONSE_CHARS")) || 6e4;
-var SETUP_HINT = "No account yet? Call start_free: it starts a free project (no card) and connects this session. Otherwise set REVEALWHY_API_KEY to a key: for the problems your tests find, a key for a coding agent (RevealWhy \u2192 your product \u2192 Settings \u2192 Coding agents); for recorded real visits, a key from Keys (https://my.revealwhy.com/p/<product id>/keys, scopes read:analytics + read:findings; add write:findings for report_fix / set_finding_status) and REVEALWHY_PROJECT_ID to your project ID, then restart Claude Code.";
+var SETUP_HINT = "For an existing product, check sign_in_status first. Resume a pending approval. If disconnected, call sign_in once for the requested site and permissions. Show the clickable link and code immediately, then call sign_in_status with wait=true. Never ask for a key in chat. Use start_free only when the user asks for a new account.";
 var AGENT_KEY_ONLY_SCOPES = /* @__PURE__ */ new Set(["run:tests", "write:issues", "write:fix_shipped", "write:profiles", "write:setup", "write:accounts", "write:tickets", "write:confirm", "write:recording", "write:jobs", "write:runs"]);
 var text = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...isError ? { isError } : {} });
 function cap(s) {
@@ -24983,15 +24983,15 @@ async function runTool(def, args) {
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
     const projectId2 = args.projectId || DEFAULT_PROJECT_ID;
-    if (!projectId2) return text(`No project selected: pass projectId or set REVEALWHY_PROJECT_ID. ${SETUP_HINT}`, true);
+    if (!projectId2) return text(!API_KEY ? SETUP_HINT : `No project selected. Use the connected product ID or pass projectId for an existing key.`, true);
     if (def.handler === "connection_status") return connectionStatus(projectId2, args.provider);
     return connectProvider(def.handler === "connect_notion" ? "notion" : "github", projectId2);
   }
   const fixture = fromFixture(def.name, args);
   if (fixture !== void 0) return text(cap(JSON.stringify(fenceUntrusted(fixture), null, 2)));
-  if (!API_KEY) return text(`RevealWhy is not configured: REVEALWHY_API_KEY is not set. ${SETUP_HINT}`, true);
+  if (!API_KEY) return text(`RevealWhy is not connected. ${SETUP_HINT}`, true);
   const projectId = args.projectId || DEFAULT_PROJECT_ID;
-  if (!projectId) return text(`No project selected: pass projectId or set REVEALWHY_PROJECT_ID. ${SETUP_HINT}`, true);
+  if (!projectId) return text(!API_KEY ? SETUP_HINT : `No project selected. Use the connected product ID or pass projectId for an existing key.`, true);
   const r = await apiCall(def.path(projectId, args), def.scope, def.method ?? "GET", def.body?.(args, projectId));
   if (!r.ok) return text(r.error, true);
   const data = fenceUntrusted(r.data);
@@ -25000,9 +25000,9 @@ async function runTool(def, args) {
 }
 var plans = /* @__PURE__ */ new Map();
 async function runFlowTool(tool, args) {
-  if (!API_KEY) return text(`RevealWhy is not configured: REVEALWHY_API_KEY is not set. ${SETUP_HINT}`, true);
+  if (!API_KEY) return text(`RevealWhy is not connected. ${SETUP_HINT}`, true);
   const projectId = args.projectId || DEFAULT_PROJECT_ID;
-  if (!projectId) return text(`No project selected: pass projectId or set REVEALWHY_PROJECT_ID. ${SETUP_HINT}`, true);
+  if (!projectId) return text(!API_KEY ? SETUP_HINT : `No project selected. Use the connected product ID or pass projectId for an existing key.`, true);
   if (tool.name === "import_jobs" && args.confirm === true && args.preview_id && KEY_SOURCE === "start_free" && projectId === DEFAULT_PROJECT_ID) {
     const draft = heldJobLists.get(args.preview_id);
     const g = savedCredentials();
@@ -25123,7 +25123,7 @@ prompt(
 );
 async function main() {
   if (!API_KEY && !FINDINGS_FIXTURE) {
-    console.error(`[revealwhy-mcp] REVEALWHY_API_KEY is not set \u2014 tools will return setup instructions. ${SETUP_HINT}`);
+    console.error(`[revealwhy-mcp] No saved connection in this session. ${SETUP_HINT}`);
   }
   await server.connect(new StdioServerTransport());
   console.error(`[revealwhy-mcp] v${VERSION} running on stdio (${TOOLS.length + FLOW_TOOLS.length} tools, API ${API_URL})`);
