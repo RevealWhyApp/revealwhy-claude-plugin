@@ -23114,6 +23114,120 @@ var stagingBrowser = {
 };
 var work = [
   {
+    name: "prepare_journey",
+    title: "Prepare a fresh journey or recheck",
+    scope: "run:tests",
+    write: false,
+    input: { id: journeyId, site: external_exports.string().url(), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
+    description: "Start a fresh run or retest. Reads the current version and dependencies. For invitations include login, write and delivery. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
+    run: async (a, c) => {
+      const call = c.raw ?? c.api;
+      const list = await call(p(c.projectId) + "/jobs");
+      if (!list.ok) return bad(list.error);
+      const job = list.data.jobs.find((j) => j.id === a.id && !j.archived);
+      if (!job) return bad("No active journey with this ID. Use find_journeys or plan_journey.");
+      const version2 = list.data.version;
+      const r = await call(p(c.projectId) + "/jobs/readiness", "POST", { ...a, version: version2 });
+      if (!r.ok) return bad(r.error);
+      if (r.data.site !== a.site || r.data.version !== version2) return bad("Site or catalog changed. Refresh the product.");
+      const home = appUrl() + "/p/" + enc2(c.projectId);
+      return ok(json({
+        version: version2,
+        site: a.site,
+        started: false,
+        plan: home + "/journeys/" + enc2(a.id),
+        setup: home + "/setup/site",
+        walks: r.data.walks.map((w) => ({ id: w.id, role: w.role, device: w.device, after: w.after, required: w.required, state: w.state, blocks: w.blocks, next: w.next })),
+        nextOffset: r.data.nextOffset
+      }));
+    }
+  },
+  {
+    name: "review_journey",
+    title: "Explain the latest saved check and compare equivalent attempts",
+    scope: "read:job_check",
+    write: false,
+    input: { id: journeyId, offset: external_exports.number().int().nonnegative().optional() },
+    description: "After saving, give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion after an explicit request.",
+    run: async (a, c) => {
+      const call = c.raw ?? c.api;
+      const r = await call(p(c.projectId) + "/jobs/journeys/" + enc2(a.id));
+      if (!r.ok) return bad(r.error);
+      const j = r.data, latest = j.checks[0], link = appUrl() + "/p/" + enc2(c.projectId) + "/journeys/" + enc2(a.id);
+      if (j.key !== a.id) return bad("Journey mismatch.");
+      if (!latest) return ok(json({ link, checked: false, next: "Use prepare_journey. No observed results yet." }));
+      const routes = latest.routes.map((v) => {
+        const earlier = latest.list_version && v.by && v.device && v.route && j.checks.slice(1).find((x) => x.source === latest.source && x.source_ref !== latest.source_ref && x.list_version === latest.list_version && x.routes.filter((u) => u.by === v.by && u.device === v.device && u.route === v.route).length === 1);
+        const before = earlier && earlier.routes.find((u) => u.by === v.by && u.device === v.device && u.route === v.route);
+        return {
+          by: v.by ?? "unknown",
+          device: v.device,
+          route: v.route,
+          outcome: v.verdict,
+          why: untrusted(v.why ?? ""),
+          previous: before ? { at: earlier.checked_at, outcome: before.verdict } : null
+        };
+      });
+      const summary = { link, at: latest.checked_at, check: latest.source_ref, role: j.role, version: latest.list_version, routes };
+      if (latest.source !== "plugin") return ok(json(summary));
+      const imp = await call(p(c.projectId) + "/job-imports/" + enc2(latest.source_ref));
+      if (!imp.ok) return bad(imp.error);
+      if (imp.data.id !== latest.source_ref) return bad("Check mismatch.");
+      const offset = a.offset ?? 0;
+      const issues = imp.data.findings.filter((f) => f.job_id === a.id && f.status === "open" && j.links.some((l) => l.kind === "finding" && l.status === "open" && l.ref === f.key && l.last_check === latest.source_ref));
+      return ok(json({
+        ...summary,
+        total: issues.length,
+        nextOffset: offset + 5 < issues.length ? offset + 5 : null,
+        issues: issues.slice(offset, offset + 5).map((f) => ({
+          key: f.key,
+          step: f.step,
+          observation: untrusted(f.text),
+          change: untrusted(f.change ?? ""),
+          evidence: f.picture ? "saved screen" : "text only",
+          ticket: f.ticket?.status,
+          explanation: link + "?episode=" + enc2(f.key) + "&check=" + enc2(latest.source_ref)
+        }))
+      }));
+    }
+  },
+  {
+    name: "journey_notion",
+    title: "Review or send journey issues to Notion",
+    scope: "write:tickets",
+    write: true,
+    description: "Preview up to five current issues for one journey. Omit approve first. Review masked content, then only on explicit owner request pass the returned key/hash pairs as approve. Queued is not delivered. Run review_journey to check delivery. Do not retry unconfirmed submissions blindly.",
+    input: { id: journeyId, keys: external_exports.array(external_exports.string().regex(/^fp_[a-f0-9]{8}$/)).min(1).max(5), approve: external_exports.array(external_exports.object({ key: external_exports.string(), hash: external_exports.string().regex(/^[a-f0-9]{64}$/) }).strict()).min(1).max(5).optional() },
+    run: async (a, c) => {
+      const call = c.raw ?? c.api;
+      const r = await call(p(c.projectId) + "/jobs/journeys/" + enc2(a.id));
+      if (!r.ok) return bad(r.error);
+      const keys = [...new Set(a.keys)], j = r.data, preview = [], results2 = [];
+      const path = (key) => p(c.projectId) + "/job-check/findings/" + enc2(key) + "/ticket";
+      if (j.key !== a.id || !j.checks[0] || keys.some((k) => !j.links.some((l) => l.kind === "finding" && l.ref === k && l.status === "open" && l.last_check === j.checks[0].source_ref)))
+        return bad("Refresh the journey. Only current open issues can be sent.");
+      for (const key of keys) {
+        const q = await call(path(key) + "/preview?to=notion");
+        if (!q.ok) return bad(q.error);
+        if (q.data.key !== key || q.data.to !== "notion") return bad("Preview mismatch.");
+        if (q.data.existing) {
+          results2.push({ key, status: q.data.existing.status, url: q.data.existing.url });
+          continue;
+        }
+        if (a.approve && !a.approve.some((x) => x.key === key && x.hash === q.data.hash)) return bad("Preview changed. Nothing sent. Review again.");
+        preview.push({ key, hash: q.data.hash, content: untrusted(JSON.stringify(q.data.rendered)) });
+      }
+      if (!a.approve) return ok(json({ preview, existing: results2 }));
+      for (const { key, hash } of preview) {
+        const post = await call(path(key), "POST", { target: "notion", hash });
+        if (!post.ok) return bad(json({ results: results2, unconfirmed: key, error: post.error, stopped: true }));
+        const t = post.data.ticket;
+        results2.push({ key, status: t.state ?? t.status, url: t.url });
+      }
+      return ok(json({ results: results2 }));
+    }
+  },
+  {
     name: "journey_readiness",
     title: "Check what can run",
     scope: "run:tests",
@@ -23719,7 +23833,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.22.1";
+var VERSION = "2.23.0";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");

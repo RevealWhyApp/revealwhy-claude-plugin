@@ -4,6 +4,14 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 ---
 
 # Job check
+## Run, explain, send and verify
+
+- Reuse the requested product and active journey with find_journeys. For a new situation use plan_journey. Call prepare_journey with the exact site and ID for each branch. Include login, write and delivery for invitations. Prepare is a preflight, never a run.
+- Execute ready legs using walk_journey. Pass only the role, goal, device and received test artifact to each fresh visitor. Verify receipt in the intended mailbox and match the same entity across roles. A redirect, preview or send click does not prove delivery. Stop sessions even on error. Use the job-check evidence and upload procedure below, then read back the saved check. Do not send prior observations to a fresh visitor.
+- Call review_journey after saving. Check that the returned check ID is the new import. Lead with the outcome, where it broke and why. Give each problem a clickable Watch explanation link from the result. It plays a captioned summary of captured evidence or text alone when no screen exists. Never promise original footage for a summary.
+- When explicitly asked to send issues to Notion, use journey_notion without approve first. Review each masked payload against the requested product and scope. After owner authorization use the exact returned key and hash pairs in approve. Use batches of five or fewer. Show linked, queued and unconfirmed separately. Do not export private images or video to external services. Use the protected journey link in the task. If write:tickets is missing, use sign_in with change_access and scopes ["write:tickets"] on the existing product only. Show the approval URL immediately.
+- For a recheck, repeat prepare_journey and execute again in a fresh state. Compare only matching role, device, route, executor and unchanged criteria after the new upload. Require the exact failing step to succeed before reporting a fix. Missing observations or a closed ticket alone do not prove a fix.
+
 
 ## Show a saved journey
 

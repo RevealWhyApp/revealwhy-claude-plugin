@@ -41,7 +41,9 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (115: 65 read-only, 45 writes, 5 that connect without a key)
+## Tools (118: 67 read-only, 46 writes, 5 that connect without a key)
+
+Use `prepare_journey` before walking a chain, `review_journey` after saving and `journey_notion` for reviewed Notion exports.
 ## Start with a situation
 
 > Can the hotel invite an advisor and see the reply on the same request? Show me where either person gets stuck.

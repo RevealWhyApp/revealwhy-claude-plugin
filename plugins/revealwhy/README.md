@@ -52,7 +52,7 @@ of just those steps. The problem closes, or it comes back.
 ## What's included
 
 <!-- generated:tools -->
-**115 MCP tools**: 65 read-only, 45 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:jobs` or `write:recording` or `write:tickets` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
+**118 MCP tools**: 67 read-only, 46 that write (`start_ab_test`, `set_ab_test_status`, `create_goal`, `confirm_site_goal`, `predict_attention`, `screen_variants`, `start_journey_check`, `create_study`, `connect_notion`, `connect_github`, `report_fix`, `set_finding_status`, `create_gaze_study`, `create_participant_links`, `start_ownership_proof`, `check_ownership`, `add_test_copy`, `add_kind`, `describe_kind`, `write_kind_profile`, `set_trait_card`, `suggest_test_goals`, `add_test_goal`, `draft_goal_steps`, `confirm_test_goal`, `read_kind_profile`, `allow_on_own_address`, `make_tester`, `set_sign_in_service`, `add_test_account`, `name_test_thing`, `journey_notion`, `plan_journey`, `walk_journey`, `create_journey_study`, `set_visitor_recording`, `import_jobs`, `start_test`, `stop_test`, `check_preview`, `send_to_github`, `send_to_notion`, `mark_fix_shipped`, `retest`, `set_schedule`, `pause_schedule`; they need a key with `write:findings` or `run:synthetic` or `read:findings` or `write:studies` or `run:tests` or `write:setup` or `write:confirm` or `write:accounts` or `write:tickets` or `write:jobs` or `write:recording` or `write:fix_shipped` as listed below, and never change your site), and 5 that connect a new session without a key (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`, `add_product`; the person approves in the browser; the session gets a key that reads, plus only what the owner ticks).
 
 | Tool | What it does | Access |
 |---|---|---|
@@ -145,6 +145,7 @@ of just those steps. The problem closes, or it comes back.
 | `list_testers` | RevealWhy testers | read (`write:accounts`) |
 | `name_test_thing` | Name things on a test copy | **writes** (`write:setup`) |
 | `list_test_things` | Named things on a test copy | read (`write:setup`) |
+| `journey_notion` | Review or send journey issues to Notion | **writes** (`write:tickets`) |
 | `plan_journey` | Add a situation or a chain to the existing catalog | **writes** (`write:jobs`) |
 | `walk_journey` | Take one step in a protected browser | **writes** (`run:tests`) |
 | `create_journey_study` | Prepare a user test for friends or customers | **writes** (`write:studies`) |
@@ -159,6 +160,8 @@ of just those steps. The problem closes, or it comes back.
 | `list_test_issues` | Problems found | read (`read:findings`) |
 | `get_test_issue` | One problem found | read (`read:findings`) |
 | `why_could_not_tell` | Why a goal could not be told | read (`read:findings`) |
+| `prepare_journey` | Prepare a fresh journey or recheck | read (`run:tests`) |
+| `review_journey` | Explain the latest saved check and compare equivalent attempts | read (`read:job_check`) |
 | `journey_readiness` | Check what can run | read (`run:tests`) |
 | `find_journeys` | Find saved journeys without revealing earlier outcomes | read (`read:job_check`) |
 | `list_jobs` | The product's jobs and their latest checks | read (`read:job_check`) |
