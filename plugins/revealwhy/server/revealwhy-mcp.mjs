@@ -7302,7 +7302,7 @@ function activity(root, scope, id, now = Date.now()) {
       return false;
     }
   }
-  function latestDraft() {
+  function latestDraft(device) {
     let latest;
     try {
       for (const file of readdirSync(dir)) {
@@ -7314,7 +7314,7 @@ function activity(root, scope, id, now = Date.now()) {
           unlinkSync(path);
           continue;
         }
-        if (file.startsWith(journey + "-") && (!latest || at > latest.steps[latest.steps.length - 1].at)) latest = d;
+        if ((!device || device === d.device) && file.startsWith(journey + "-") && (!latest || at > latest.steps[latest.steps.length - 1].at)) latest = d;
       }
     } catch {
       return;
@@ -7322,7 +7322,7 @@ function activity(root, scope, id, now = Date.now()) {
     if (!latest) return;
     return {
       ...latest,
-      status: latest.steps.at(-1)?.action === "stop" ? "closed" : "unfinished",
+      status: latest.steps.at(-1)?.outcome === "closed" ? "closed" : "unfinished",
       scope: "Local activity only. No verdict. Review the observed steps and confirm findings against evidence before publishing."
     };
   }
@@ -23731,18 +23731,22 @@ var work = [
     title: "Explain the latest saved check and compare equivalent attempts",
     scope: "read:job_check",
     write: false,
-    input: { id: journeyId, offset: external_exports.number().int().nonnegative().optional() },
-    description: "After saving, give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
+    input: { id: journeyId, check: external_exports.string().regex(/^ji_[a-f0-9]{24}$/).optional().describe("Exact saved import ID. Use the same ID for every page."), draftDevice: external_exports.enum(["computer", "phone", "tablet"]).optional(), offset: external_exports.number().int().nonnegative().optional() },
+    description: "After saving, set check to the returned import ID. Never substitute a newer check. Give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
     run: async (a, c) => {
       const call = c.raw ?? c.api;
       const r = await call(p(c.projectId) + "/jobs/journeys/" + enc2(a.id));
       if (!r.ok) return bad(r.error);
-      const j = r.data, latest = j.checks[0], link = appUrl() + "/p/" + enc2(c.projectId) + "/journeys/" + enc2(a.id);
+      const j = r.data, link = appUrl() + "/p/" + enc2(c.projectId) + "/journeys/" + enc2(a.id);
       if (j.key !== a.id) return bad("Journey mismatch.");
-      const draft = c.activity?.(a.id).latestDraft();
-      if (!latest) return ok(json({ link, draft, checked: false, next: "Use prepare_journey. No observed results yet." }));
+      const index = a.check === void 0 ? 0 : j.checks.findIndex((x) => x.source === "plugin" && x.source_ref === a.check);
+      if (index < 0) return bad("Cannot verify that saved check for this journey. Keep the draft and check the product and import ID. Do not upload again.");
+      const history = j.checks.slice(index);
+      const latest = history[0];
+      const draft = c.activity?.(a.id).latestDraft(a.draftDevice);
+      if (!latest) return ok(json({ link, draft, checked: false, next: draft ? "No published result. Review local activity and verify the last action before continuing. Never repeat an unconfirmed submission." : "Use prepare_journey. No observed results yet." }));
       const routes = latest.routes.map((v) => {
-        const earlier = latest.list_version && v.by && v.device && v.route && j.checks.slice(1).find((x) => x.source === latest.source && x.source_ref !== latest.source_ref && x.list_version === latest.list_version && x.routes.filter((u) => u.by === v.by && u.device === v.device && u.route === v.route).length === 1);
+        const earlier = latest.list_version && v.by && v.device && v.route && history.slice(1).find((x) => x.source === latest.source && x.source_ref !== latest.source_ref && x.list_version === latest.list_version && x.routes.filter((u) => u.by === v.by && u.device === v.device && u.route === v.route).length === 1);
         const before = earlier && earlier.routes.find((u) => u.by === v.by && u.device === v.device && u.route === v.route);
         return {
           by: v.by ?? "unknown",
@@ -23756,13 +23760,13 @@ var work = [
       const contrasts = routes.map((v) => {
         if (!latest.list_version || !v.device || !v.route || !v.by || v.by === "unknown") return [];
         const seen = /* @__PURE__ */ new Set();
-        return j.checks.flatMap((x) => x.list_version !== latest.list_version ? [] : x.routes.flatMap((u) => {
+        return history.flatMap((x) => x.list_version !== latest.list_version ? [] : x.routes.flatMap((u) => {
           if (!["participant", "session", "agent", "simulation"].includes(u.by) || u.by === v.by || u.device !== v.device || u.route !== v.route || seen.has(u.by)) return [];
           seen.add(u.by);
           return [{ by: u.by, at: x.checked_at, outcome: u.verdict, check: x.source_ref }];
         }));
       });
-      const summary = { link, draft, at: latest.checked_at, check: latest.source_ref, role: j.role, version: latest.list_version, routes: routes.map((v, i) => ({ ...v, otherVisitors: contrasts[i] })) };
+      const summary = { link, draft, checked: true, isLatest: index === 0, at: latest.checked_at, check: latest.source_ref, role: j.role, version: latest.list_version, routes: routes.map((v, i) => ({ ...v, otherVisitors: contrasts[i] })) };
       if (latest.source !== "plugin") return ok(json(summary));
       const imp = await call(p(c.projectId) + "/job-imports/" + enc2(latest.source_ref));
       if (!imp.ok) return bad(imp.error);
@@ -23771,6 +23775,8 @@ var work = [
       const issues = imp.data.findings.filter((f) => f.job_id === a.id && f.status === "open" && j.links.some((l) => l.kind === "finding" && l.status === "open" && l.ref === f.key && l.last_check === latest.source_ref));
       return ok(json({
         ...summary,
+        report: appUrl() + "/p/" + enc2(c.projectId) + "/connected/" + enc2(latest.source_ref),
+        findingScope: "Currently open issues still linked to this check. Use report for the original observations.",
         total: issues.length,
         nextOffset: offset + 5 < issues.length ? offset + 5 : null,
         issues: issues.slice(offset, offset + 5).map((f) => ({
@@ -24560,7 +24566,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.28.0";
+var VERSION = "2.28.1";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");

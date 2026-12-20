@@ -770,18 +770,22 @@ const work: FlowTool[] = [
   },
   {
     name:"review_journey",title:"Explain the latest saved check and compare equivalent attempts",scope:"read:job_check",write:false,
-    input:{id:journeyId,offset:z.number().int().nonnegative().optional()},
-    description:"After saving, give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
+    input:{id:journeyId,check:z.string().regex(/^ji_[a-f0-9]{24}$/).optional().describe("Exact saved import ID. Use the same ID for every page."),draftDevice:z.enum(["computer","phone","tablet"]).optional(),offset:z.number().int().nonnegative().optional()},
+    description:"After saving, set check to the returned import ID. Never substitute a newer check. Give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
     run:async(a,c)=>{
       const call=c.raw??c.api;
       const r=await call(p(c.projectId)+"/jobs/journeys/"+enc(a.id));
       if(!r.ok)return bad(r.error);
-      const j=r.data,latest=j.checks[0],link=appUrl()+"/p/"+enc(c.projectId)+"/journeys/"+enc(a.id);
+      const j=r.data,link=appUrl()+"/p/"+enc(c.projectId)+"/journeys/"+enc(a.id);
       if(j.key!==a.id)return bad("Journey mismatch.");
-      const draft=c.activity?.(a.id).latestDraft();
-      if(!latest)return ok(json({link,draft,checked:false,next:"Use prepare_journey. No observed results yet."}));
+      const index=a.check===undefined?0:j.checks.findIndex((x:any)=>x.source==="plugin"&&x.source_ref===a.check);
+      if(index<0)return bad("Cannot verify that saved check for this journey. Keep the draft and check the product and import ID. Do not upload again.");
+      const history=j.checks.slice(index);
+      const latest=history[0];
+      const draft=c.activity?.(a.id).latestDraft(a.draftDevice);
+      if(!latest)return ok(json({link,draft,checked:false,next:draft?"No published result. Review local activity and verify the last action before continuing. Never repeat an unconfirmed submission.":"Use prepare_journey. No observed results yet."}));
       const routes=latest.routes.map((v:any)=>{
-        const earlier=latest.list_version && v.by && v.device && v.route && j.checks.slice(1).find((x:any)=>
+        const earlier=latest.list_version && v.by && v.device && v.route && history.slice(1).find((x:any)=>
           x.source===latest.source && x.source_ref!==latest.source_ref && x.list_version===latest.list_version &&
           x.routes.filter((u:any)=>u.by===v.by&&u.device===v.device&&u.route===v.route).length===1);
         const before=earlier && earlier.routes.find((u:any)=>u.by===v.by&&u.device===v.device&&u.route===v.route);
@@ -793,14 +797,14 @@ const work: FlowTool[] = [
       const contrasts=routes.map((v:any)=>{
         if(!latest.list_version||!v.device||!v.route||!v.by||v.by==="unknown")return [];
         const seen=new Set<string>();
-        return j.checks.flatMap((x:any)=>x.list_version!==latest.list_version?[]:x.routes.flatMap((u:any)=>{
+        return history.flatMap((x:any)=>x.list_version!==latest.list_version?[]:x.routes.flatMap((u:any)=>{
           if(!["participant","session","agent","simulation"].includes(u.by)||u.by===v.by||
             u.device!==v.device||u.route!==v.route||seen.has(u.by))return [];
           seen.add(u.by);
           return [{by:u.by,at:x.checked_at,outcome:u.verdict,check:x.source_ref}];
         }));
       });
-      const summary={link,draft,at:latest.checked_at,check:latest.source_ref,role:j.role,version:latest.list_version,routes:routes.map((v:any,i:number)=>({...v,otherVisitors:contrasts[i]}))};
+      const summary={link,draft,checked:true,isLatest:index===0,at:latest.checked_at,check:latest.source_ref,role:j.role,version:latest.list_version,routes:routes.map((v:any,i:number)=>({...v,otherVisitors:contrasts[i]}))};
       if(latest.source!=="plugin")return ok(json(summary));
       const imp=await call(p(c.projectId)+"/job-imports/"+enc(latest.source_ref));
       if(!imp.ok)return bad(imp.error);
@@ -808,7 +812,7 @@ const work: FlowTool[] = [
       const offset=a.offset??0;
       const issues=imp.data.findings.filter((f:any)=>f.job_id===a.id&&f.status==="open"&&
         j.links.some((l:any)=>l.kind==="finding"&&l.status==="open"&&l.ref===f.key&&l.last_check===latest.source_ref));
-      return ok(json({...summary,total:issues.length,nextOffset:offset+5<issues.length?offset+5:null,
+      return ok(json({...summary,report:appUrl()+"/p/"+enc(c.projectId)+"/connected/"+enc(latest.source_ref),findingScope:"Currently open issues still linked to this check. Use report for the original observations.",total:issues.length,nextOffset:offset+5<issues.length?offset+5:null,
         issues:issues.slice(offset,offset+5).map((f:any)=>({key:f.key,step:f.step,by:f.attempt?.by,device:f.attempt?.device,route:f.attempt?.route,observation:untrusted(f.text),change:untrusted(f.change??""),
           evidence:f.picture?"saved screen":"text only",ticket:f.ticket?.status,
           explanation:link+"?episode="+enc(f.key)+"&check="+enc(latest.source_ref)}))}));

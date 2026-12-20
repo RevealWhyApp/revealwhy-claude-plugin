@@ -1,6 +1,6 @@
 {
   "name": "@revealwhy/mcp-server",
-  "version": "2.28.0",
+  "version": "2.28.1",
   "description": "RevealWhy MCP server: find what stops people on a website and fix it. Test visitors try the site on a computer and two phones; each problem comes with fix instructions and a re-test. Also reads recorded real visits.",
   "type": "module",
   "main": "dist/index.js",
@@ -9,6 +9,7 @@
   },
   "files": [
     "dist/index.js",
+    "dist/agent-audit.js",
     "dist/catalog.js",
     "dist/flow-tools.js",
     "dist/journey-activity.js",
@@ -22,7 +23,7 @@
     "build": "tsc",
     "dev": "tsx watch src/index.ts",
     "start": "node dist/index.js",
-    "prepublishOnly": "npm run build",
+    "prepublishOnly": "npm run build && node check-package.mjs",
     "bundle": "esbuild src/index.ts --bundle --platform=node --target=node18 --format=esm --legal-comments=eof --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\" --outfile=../plugins/revealwhy/server/revealwhy-mcp.mjs"
   },
   "keywords": [

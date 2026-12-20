@@ -77,7 +77,7 @@ export function activity(root:string, scope:string[], id:string, now=Date.now())
      return true;
    }catch{return false}
  }
- function latestDraft(){
+ function latestDraft(device?:string){
    let latest:Draft|undefined;
    try{
      for(const file of readdirSync(dir)){
@@ -86,11 +86,11 @@ export function activity(root:string, scope:string[], id:string, now=Date.now())
        if(!d)continue;
        const at=d.steps[d.steps.length-1].at;
        if(now-at>=30*day){unlinkSync(path);continue}
-       if(file.startsWith(journey+"-")&&(!latest||at>latest.steps[latest.steps.length-1].at))latest=d;
+       if((!device||device===d.device)&&file.startsWith(journey+"-")&&(!latest||at>latest.steps[latest.steps.length-1].at))latest=d;
      }
    }catch{return}
    if(!latest)return;
-   return {...latest,status:latest.steps.at(-1)?.action==="stop"?"closed":"unfinished",
+   return {...latest,status:latest.steps.at(-1)?.outcome==="closed"?"closed":"unfinished",
      scope:"Local activity only. No verdict. Review the observed steps and confirm findings against evidence before publishing."};
  }
  return {record,report,step,latestDraft};
