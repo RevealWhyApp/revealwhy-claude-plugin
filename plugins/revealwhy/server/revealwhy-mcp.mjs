@@ -2274,26 +2274,26 @@ var require_resolve = __commonJS({
         addAnchor.call(this, sch.$anchor);
         addAnchor.call(this, sch.$dynamicAnchor);
         baseIds[jsonPtr] = innerBaseId;
-        function addRef(ref) {
+        function addRef(ref2) {
           const _resolve = this.opts.uriResolver.resolve;
-          ref = normalizeId(innerBaseId ? _resolve(innerBaseId, ref) : ref);
-          if (schemaRefs.has(ref))
-            throw ambiguos(ref);
-          schemaRefs.add(ref);
-          let schOrRef = this.refs[ref];
+          ref2 = normalizeId(innerBaseId ? _resolve(innerBaseId, ref2) : ref2);
+          if (schemaRefs.has(ref2))
+            throw ambiguos(ref2);
+          schemaRefs.add(ref2);
+          let schOrRef = this.refs[ref2];
           if (typeof schOrRef == "string")
             schOrRef = this.refs[schOrRef];
           if (typeof schOrRef == "object") {
-            checkAmbiguosRef(sch, schOrRef.schema, ref);
-          } else if (ref !== normalizeId(fullPath)) {
-            if (ref[0] === "#") {
-              checkAmbiguosRef(sch, localRefs[ref], ref);
-              localRefs[ref] = sch;
+            checkAmbiguosRef(sch, schOrRef.schema, ref2);
+          } else if (ref2 !== normalizeId(fullPath)) {
+            if (ref2[0] === "#") {
+              checkAmbiguosRef(sch, localRefs[ref2], ref2);
+              localRefs[ref2] = sch;
             } else {
-              this.refs[ref] = fullPath;
+              this.refs[ref2] = fullPath;
             }
           }
-          return ref;
+          return ref2;
         }
         function addAnchor(anchor) {
           if (typeof anchor == "string") {
@@ -2304,12 +2304,12 @@ var require_resolve = __commonJS({
         }
       });
       return localRefs;
-      function checkAmbiguosRef(sch1, sch2, ref) {
+      function checkAmbiguosRef(sch1, sch2, ref2) {
         if (sch2 !== void 0 && !equal(sch1, sch2))
-          throw ambiguos(ref);
+          throw ambiguos(ref2);
       }
-      function ambiguos(ref) {
-        return new Error(`reference "${ref}" resolves to more than one schema`);
+      function ambiguos(ref2) {
+        return new Error(`reference "${ref2}" resolves to more than one schema`);
       }
     }
     exports.getSchemaRefs = getSchemaRefs;
@@ -2847,9 +2847,9 @@ var require_ref_error = __commonJS({
     Object.defineProperty(exports, "__esModule", { value: true });
     var resolve_1 = require_resolve();
     var MissingRefError = class extends Error {
-      constructor(resolver, baseId, ref, msg) {
-        super(msg || `can't resolve reference ${ref} from id ${baseId}`);
-        this.missingRef = (0, resolve_1.resolveUrl)(resolver, baseId, ref);
+      constructor(resolver, baseId, ref2, msg) {
+        super(msg || `can't resolve reference ${ref2} from id ${baseId}`);
+        this.missingRef = (0, resolve_1.resolveUrl)(resolver, baseId, ref2);
         this.missingSchema = (0, resolve_1.normalizeId)((0, resolve_1.getFullPath)(resolver, this.missingRef));
       }
     };
@@ -2975,22 +2975,22 @@ var require_compile = __commonJS({
       }
     }
     exports.compileSchema = compileSchema;
-    function resolveRef(root, baseId, ref) {
+    function resolveRef(root, baseId, ref2) {
       var _a;
-      ref = (0, resolve_1.resolveUrl)(this.opts.uriResolver, baseId, ref);
-      const schOrFunc = root.refs[ref];
+      ref2 = (0, resolve_1.resolveUrl)(this.opts.uriResolver, baseId, ref2);
+      const schOrFunc = root.refs[ref2];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve.call(this, root, ref);
+      let _sch = resolve.call(this, root, ref2);
       if (_sch === void 0) {
-        const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref];
+        const schema = (_a = root.localRefs) === null || _a === void 0 ? void 0 : _a[ref2];
         const { schemaId } = this.opts;
         if (schema)
           _sch = new SchemaEnv({ schema, schemaId, root, baseId });
       }
       if (_sch === void 0)
         return;
-      return root.refs[ref] = inlineOrCompile.call(this, _sch);
+      return root.refs[ref2] = inlineOrCompile.call(this, _sch);
     }
     exports.resolveRef = resolveRef;
     function inlineOrCompile(sch) {
@@ -3008,14 +3008,14 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve(root, ref) {
+    function resolve(root, ref2) {
       let sch;
-      while (typeof (sch = this.refs[ref]) == "string")
-        ref = sch;
-      return sch || this.schemas[ref] || resolveSchema.call(this, root, ref);
+      while (typeof (sch = this.refs[ref2]) == "string")
+        ref2 = sch;
+      return sch || this.schemas[ref2] || resolveSchema.call(this, root, ref2);
     }
-    function resolveSchema(root, ref) {
-      const p2 = this.opts.uriResolver.parse(ref);
+    function resolveSchema(root, ref2) {
+      const p2 = this.opts.uriResolver.parse(ref2);
       const refPath = (0, resolve_1._getFullPath)(this.opts.uriResolver, p2);
       let baseId = (0, resolve_1.getFullPath)(this.opts.uriResolver, root.baseId, void 0);
       if (Object.keys(root.schema).length > 0 && refPath === baseId) {
@@ -3033,7 +3033,7 @@ var require_compile = __commonJS({
         return;
       if (!schOrRef.validate)
         compileSchema.call(this, schOrRef);
-      if (id === (0, resolve_1.normalizeId)(ref)) {
+      if (id === (0, resolve_1.normalizeId)(ref2)) {
         const { schema } = schOrRef;
         const { schemaId } = this.opts;
         const schId = schema[schemaId];
@@ -4430,26 +4430,26 @@ var require_core = __commonJS({
             return _compileAsync.call(this, sch);
           }
         }
-        function checkLoaded({ missingSchema: ref, missingRef }) {
-          if (this.refs[ref]) {
-            throw new Error(`AnySchema ${ref} is loaded but ${missingRef} cannot be resolved`);
+        function checkLoaded({ missingSchema: ref2, missingRef }) {
+          if (this.refs[ref2]) {
+            throw new Error(`AnySchema ${ref2} is loaded but ${missingRef} cannot be resolved`);
           }
         }
-        async function loadMissingSchema(ref) {
-          const _schema = await _loadSchema.call(this, ref);
-          if (!this.refs[ref])
+        async function loadMissingSchema(ref2) {
+          const _schema = await _loadSchema.call(this, ref2);
+          if (!this.refs[ref2])
             await loadMetaSchema.call(this, _schema.$schema);
-          if (!this.refs[ref])
-            this.addSchema(_schema, ref, meta);
+          if (!this.refs[ref2])
+            this.addSchema(_schema, ref2, meta);
         }
-        async function _loadSchema(ref) {
-          const p2 = this._loading[ref];
+        async function _loadSchema(ref2) {
+          const p2 = this._loading[ref2];
           if (p2)
             return p2;
           try {
-            return await (this._loading[ref] = loadSchema(ref));
+            return await (this._loading[ref2] = loadSchema(ref2));
           } finally {
-            delete this._loading[ref];
+            delete this._loading[ref2];
           }
         }
       }
@@ -6608,12 +6608,12 @@ var require_discriminator = __commonJS({
           for (let i = 0; i < oneOf.length; i++) {
             let sch = oneOf[i];
             if ((sch === null || sch === void 0 ? void 0 : sch.$ref) && !(0, util_1.schemaHasRulesButRef)(sch, it.self.RULES)) {
-              const ref = sch.$ref;
-              sch = compile_1.resolveRef.call(it.self, it.schemaEnv.root, it.baseId, ref);
+              const ref2 = sch.$ref;
+              sch = compile_1.resolveRef.call(it.self, it.schemaEnv.root, it.baseId, ref2);
               if (sch instanceof compile_1.SchemaEnv)
                 sch = sch.schema;
               if (sch === void 0)
-                throw new ref_error_1.default(it.opts.uriResolver, it.baseId, ref);
+                throw new ref_error_1.default(it.opts.uriResolver, it.baseId, ref2);
             }
             const propSch = (_a = sch === null || sch === void 0 ? void 0 : sch.properties) === null || _a === void 0 ? void 0 : _a[tagName];
             if (typeof propSch != "object") {
@@ -14929,7 +14929,7 @@ var JSONSchemaGenerator = class {
         return;
       }
       const seen = entry[1];
-      const { ref, defId } = makeURI(entry);
+      const { ref: ref2, defId } = makeURI(entry);
       seen.def = { ...seen.schema };
       if (defId)
         seen.defId = defId;
@@ -14937,7 +14937,7 @@ var JSONSchemaGenerator = class {
       for (const key in schema2) {
         delete schema2[key];
       }
-      schema2.$ref = ref;
+      schema2.$ref = ref2;
     };
     if (params.cycles === "throw") {
       for (const entry of this.seen.entries()) {
@@ -14985,11 +14985,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       if (seen.ref === null) {
         return;
       }
-      const ref = seen.ref;
+      const ref2 = seen.ref;
       seen.ref = null;
-      if (ref) {
-        flattenRef(ref, params2);
-        const refSchema = this.seen.get(ref).schema;
+      if (ref2) {
+        flattenRef(ref2, params2);
+        const refSchema = this.seen.get(ref2).schema;
         if (refSchema.$ref && params2.target === "draft-7") {
           schema2.allOf = schema2.allOf ?? [];
           schema2.allOf.push(refSchema);
@@ -20989,13 +20989,13 @@ var McpServer = class {
     });
     this._completionHandlerInitialized = true;
   }
-  async handlePromptCompletion(request, ref) {
-    const prompt2 = this._registeredPrompts[ref.name];
+  async handlePromptCompletion(request, ref2) {
+    const prompt2 = this._registeredPrompts[ref2.name];
     if (!prompt2) {
-      throw new McpError(ErrorCode.InvalidParams, `Prompt ${ref.name} not found`);
+      throw new McpError(ErrorCode.InvalidParams, `Prompt ${ref2.name} not found`);
     }
     if (!prompt2.enabled) {
-      throw new McpError(ErrorCode.InvalidParams, `Prompt ${ref.name} disabled`);
+      throw new McpError(ErrorCode.InvalidParams, `Prompt ${ref2.name} disabled`);
     }
     if (!prompt2.argsSchema) {
       return EMPTY_COMPLETION_RESULT;
@@ -21012,10 +21012,10 @@ var McpServer = class {
     const suggestions = await completer(request.params.argument.value, request.params.context);
     return createCompletionResult(suggestions);
   }
-  async handleResourceCompletion(request, ref) {
-    const template = Object.values(this._registeredResourceTemplates).find((t) => t.resourceTemplate.uriTemplate.toString() === ref.uri);
+  async handleResourceCompletion(request, ref2) {
+    const template = Object.values(this._registeredResourceTemplates).find((t) => t.resourceTemplate.uriTemplate.toString() === ref2.uri);
     if (!template) {
-      if (this._registeredResources[ref.uri]) {
+      if (this._registeredResources[ref2.uri]) {
         return EMPTY_COMPLETION_RESULT;
       }
       throw new McpError(ErrorCode.InvalidParams, `Resource template ${request.params.ref.uri} not found`);
@@ -21631,6 +21631,233 @@ var StdioServerTransport = class {
       }
     });
   }
+};
+
+// src/agent-audit.ts
+var ref = external_exports.number().int().min(1).max(9999);
+var event = external_exports.discriminatedUnion("kind", [
+  external_exports.object({
+    kind: external_exports.literal("approval"),
+    permission: ref,
+    linkShown: external_exports.boolean()
+  }).strict(),
+  external_exports.object({ kind: external_exports.literal("granted"), permission: ref }).strict(),
+  external_exports.object({ kind: external_exports.literal("denied"), permission: ref }).strict(),
+  external_exports.object({ kind: external_exports.literal("saved"), record: ref }).strict(),
+  external_exports.object({ kind: external_exports.literal("read_back"), record: ref, matches: external_exports.boolean() }).strict(),
+  external_exports.object({ kind: external_exports.literal("sent"), record: ref }).strict(),
+  external_exports.object({ kind: external_exports.literal("received"), record: ref }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("step"),
+    action: external_exports.enum([
+      "installed",
+      "tools_loaded",
+      "tool_missing",
+      "connected",
+      "started",
+      "finished",
+      "context_lost",
+      "reported_done"
+    ])
+  }).strict()
+]);
+var observed = {
+  goal: external_exports.enum(["install", "connect", "run", "save", "deliver"]),
+  events: external_exports.array(event).min(1).max(200).describe(
+    "One task in time order. Reuse an ordinal only for the same permission or record in the same workspace. Mark matches only after checking saved content. Use received only for independent recipient confirmation."
+  )
+};
+function auditJourney(goal, events) {
+  const issues = [];
+  const asked = /* @__PURE__ */ new Set(), grants = /* @__PURE__ */ new Set();
+  let installed = false, loaded = false, connected = false, running = false, finished = false;
+  let saved2, sent, verified = false, received = false, prompts = 0;
+  const confirmed = () => ({
+    install: installed && loaded,
+    connect: connected,
+    run: finished,
+    save: verified,
+    deliver: received
+  })[goal];
+  events.forEach((e, i) => {
+    const flag = (problem, next2) => issues.push({ step: i + 1, problem, next: next2 });
+    switch (e.kind) {
+      case "approval":
+        prompts++;
+        if (!e.linkShown)
+          flag(
+            "The person had no way to approve access.",
+            "Show the approval link or open the client authorization window."
+          );
+        if (grants.has(e.permission))
+          flag(
+            "The agent asked again for access already granted.",
+            "Check the existing connection before requesting more access."
+          );
+        else if (asked.has(e.permission))
+          flag(
+            "The same approval was requested twice.",
+            "Resume the pending request and check its status."
+          );
+        asked.add(e.permission);
+        break;
+      case "granted":
+        grants.add(e.permission);
+        asked.delete(e.permission);
+        break;
+      case "denied":
+        if (grants.has(e.permission))
+          flag(
+            "An approved action was refused.",
+            "Compare the active account, product and effective permissions."
+          );
+        grants.delete(e.permission);
+        asked.delete(e.permission);
+        break;
+      case "saved":
+        saved2 = e.record;
+        verified = false;
+        break;
+      case "read_back":
+        if (saved2 === void 0 || saved2 !== e.record || !e.matches) {
+          flag(
+            "The result did not match the saved record.",
+            "Reopen the exact record and compare its content before claiming success."
+          );
+          verified = false;
+        } else verified = true;
+        break;
+      case "sent":
+        sent = e.record;
+        received = false;
+        break;
+      case "received":
+        received = sent === e.record;
+        if (!received)
+          flag(
+            "The receipt has no matching send.",
+            "Match the same request in the recipient account."
+          );
+        break;
+      case "step":
+        switch (e.action) {
+          case "installed":
+            installed = true;
+            loaded = false;
+            break;
+          case "tools_loaded":
+            loaded = installed;
+            break;
+          case "tool_missing":
+            loaded = false;
+            flag(
+              "A required tool was unavailable.",
+              "Compare the loaded tools with the installed version and reload the plugin."
+            );
+            break;
+          case "connected":
+            connected = true;
+            break;
+          case "started":
+            running = true;
+            finished = false;
+            break;
+          case "finished":
+            finished = running;
+            running = false;
+            break;
+          case "context_lost":
+            running = false;
+            connected = false;
+            flag(
+              "The agent lost the task during a transition.",
+              "Restore the task and product before continuing."
+            );
+            break;
+          case "reported_done":
+            if (!confirmed())
+              flag(
+                "Success was reported before the outcome was verified.",
+                "Check the requested outcome before reporting completion."
+              );
+        }
+    }
+  });
+  const next = {
+    install: "Confirm the installed tools load in the client.",
+    connect: "Check the active product and permissions.",
+    run: "Confirm a started run reached its end.",
+    save: "Read back the same record and check its content.",
+    deliver: "Confirm receipt of the same request in the recipient account."
+  };
+  return {
+    basis: "Supplied agent observations only",
+    goal,
+    steps: events.length,
+    approvalPrompts: prompts,
+    outcome: confirmed() ? issues.length ? "completed_with_friction" : "completed" : "unverified",
+    issues,
+    next: confirmed() ? issues[0]?.next ?? "Repeat in a fresh session to check consistency." : next[goal]
+  };
+}
+var needs = {
+  inspect: ["find_journeys", "journey_readiness", "review_journey"],
+  check: [
+    "find_journeys",
+    "journey_readiness",
+    "walk_journey",
+    "review_journey"
+  ],
+  create_and_check: [
+    "import_jobs",
+    "find_journeys",
+    "journey_readiness",
+    "walk_journey",
+    "review_journey"
+  ]
+};
+var preflight = external_exports.object({
+  task: external_exports.enum(["inspect", "check", "create_and_check"]),
+  site: external_exports.string().url().refine((value) => {
+    const u = URL.canParse(value) ? new URL(value) : null;
+    return u?.protocol === "https:" && !u.username && !u.password && u.pathname === "/" && !u.search && !u.hash;
+  }),
+  product: external_exports.string().min(1).max(100).optional(),
+  clientTools: external_exports.array(external_exports.string().regex(/^[a-z_]{1,64}$/)).max(250).optional()
+}).strict();
+function checkSetup(input, tools, grant) {
+  const required2 = needs[input.task];
+  const absent = required2.filter((name) => !tools.some((t) => t.name === name));
+  const hidden = input.clientTools ? required2.filter(
+    (name) => !input.clientTools.includes(name) && !absent.includes(name)
+  ) : null;
+  const scopes = new Set(
+    tools.filter((t) => required2.includes(t.name)).map((t) => t.scope)
+  );
+  if (input.task !== "inspect") scopes.add("write:job_import");
+  const actions = {
+    "read:job_check": "read journeys",
+    "run:tests": "run tests",
+    "write:job_import": "save results",
+    "write:jobs": "edit journeys"
+  };
+  const siteMatches = grant.site && URL.canParse(grant.site) && new URL(grant.site).origin === new URL(input.site).origin;
+  const state = grant.state !== "saved" ? grant.state : !grant.site ? "unknown" : !siteMatches ? "different_site" : !input.product ? "confirm_product" : !grant.product ? "unknown" : grant.product !== input.product ? "different_product" : !Array.isArray(grant.scopes) ? "unknown" : "matched";
+  const missing = state === "matched" ? [...scopes].filter((s) => !grant.scopes.includes(s)) : null;
+  const next = absent.length ? "Update the plugin. The server lacks a required tool." : hidden?.length ? "Reload the client plugin. The server already offers the missing tools." : state === "unlinked" || state === "expired" ? "Check sign_in_status for a pending approval before signing in." : state === "different_product" || state === "different_site" ? "Stop and confirm the intended product before switching." : state === "confirm_product" ? "Match the product ID as well as the site. Several products can share a site." : state === "unknown" ? "Check the existing connection. Unknown permissions do not prove access is missing." : missing?.length ? "Check the current grant and extend it only for the missing actions." : "Reuse this connection and check journey readiness before running.";
+  return {
+    basis: "Local plugin and saved access only. No live authorization check.",
+    connection: state,
+    missingOnServer: absent,
+    missingInClient: hidden,
+    missingActions: missing?.map((s) => actions[s] ?? s) ?? null,
+    next
+  };
+}
+var auditInput = {
+  goal: observed.goal.optional(),
+  events: observed.events.optional(),
+  preflight: preflight.optional()
 };
 
 // src/index.ts
@@ -22495,6 +22722,17 @@ ${JOURNEY_DISCLAIMER}`
     special: "sign_in"
   },
   {
+    name: "audit_agent_journey",
+    title: "Check an agent journey for friction and missing proof",
+    description: "For RevealWhy setup pass preflight alone with the exact HTTPS site, product ID if known, task and visible unprefixed clientTools. Check includes saving. Otherwise pass goal and events. Evaluate one observed workflow from any agent or MCP product locally, even before sign-in. Supply ordered events for one goal. Use numeric aliases, never raw arguments, keys, messages or links. Count actual approval prompts only, not status polls. Reported completion alone is not evidence. Does not execute tools or upload results.",
+    scope: "none",
+    input: auditInput,
+    special: "audit_agent_journey",
+    path: () => {
+      throw new Error("Local audit has no API path");
+    }
+  },
+  {
     name: "sign_in_status",
     title: "Finish signing in",
     description: "After sign_in: checks whether the person approved. Show the link and code immediately and call with wait=true. Resume only on verified approval. If still pending, check again while the link is valid. Once approved, this session is signed in to the product they picked (the key is saved on this computer for the next session, never shown).",
@@ -22648,7 +22886,7 @@ ${JOURNEY_DISCLAIMER}`
     path: (pid, a) => `/api/projects/${enc(pid)}/gaze/heatmap${qs({ page: a.page, studyId: a.study_id, includeMobile: a.include_mobile ? 1 : void 0 })}`
   }
 ];
-var NOT_LEGACY = /* @__PURE__ */ new Set(["add_product", "start_free", "start_free_status", "sign_in", "sign_in_status", "connect_notion", "connect_github", "connection_status", "list_findings", "get_finding", "get_finding_evidence", "report_fix", "set_finding_status", "list_agent_tasks", "get_agent_task"]);
+var NOT_LEGACY = /* @__PURE__ */ new Set(["audit_agent_journey", "add_product", "start_free", "start_free_status", "sign_in", "sign_in_status", "connect_notion", "connect_github", "connection_status", "list_findings", "get_finding", "get_finding_evidence", "report_fix", "set_finding_status", "list_agent_tasks", "get_agent_task"]);
 for (const t of TOOLS) {
   if (NOT_LEGACY.has(t.name)) continue;
   t.legacy = true;
@@ -23263,12 +23501,12 @@ function remember(key, mode, now) {
 function nextSteps(walks) {
   const ready = [], waiting = [], groups = /* @__PURE__ */ new Map();
   for (const w of walks) {
-    const ref = w.id + "/" + w.device;
-    if (w.state === "ready_to_start") ready.push(ref);
-    if (w.state === "waiting") waiting.push(ref);
+    const ref2 = w.id + "/" + w.device;
+    if (w.state === "ready_to_start") ready.push(ref2);
+    if (w.state === "waiting") waiting.push(ref2);
     for (const block of w.blocks ?? []) {
       const group = groups.get(block) ?? /* @__PURE__ */ new Set();
-      group.add(ref);
+      group.add(ref2);
       groups.set(block, group);
     }
   }
@@ -24322,7 +24560,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.27.2";
+var VERSION = "2.28.0";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -24543,7 +24781,7 @@ function savePending(p2) {
     } catch {
     }
     const tmp = `${PENDING_FILE}.${process.pid}.tmp`;
-    writeFileSync2(tmp, JSON.stringify({ claim_code: p2.claimCode, user_code: p2.userCode, verify_url: p2.verifyUrl, expires_at: p2.expiresAt, mode: p2.mode, upgrade: p2.upgrade, staging: p2.staging, api_url: API_URL }), { mode: 384, flag: "w" });
+    writeFileSync2(tmp, JSON.stringify({ claim_code: p2.claimCode, user_code: p2.userCode, verify_url: p2.verifyUrl, expires_at: p2.expiresAt, access_until: p2.accessUntil, mode: p2.mode, upgrade: p2.upgrade, staging: p2.staging, api_url: API_URL }), { mode: 384, flag: "w" });
     chmodSync(tmp, 384);
     renameSync2(tmp, PENDING_FILE);
   } catch (e) {
@@ -24564,7 +24802,7 @@ function loadPending(now = Date.now()) {
     const o = JSON.parse(readFileSync2(PENDING_FILE, "utf8"));
     const ok2 = o && typeof o.claim_code === "string" && typeof o.user_code === "string" && typeof o.verify_url === "string" && typeof o.expires_at === "number" && (o.mode === "free" || o.mode === "sign_in") && o.api_url === API_URL && o.expires_at > now;
     if (ok2) {
-      pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade, staging: o.staging === true };
+      pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, accessUntil: typeof o.access_until === "number" ? o.access_until : void 0, mode: o.mode, upgrade: o.upgrade, staging: o.staging === true };
       return;
     }
   } catch {
@@ -24705,6 +24943,10 @@ async function beginConnection(mode, scopes, site, changeAccess, staging) {
   }
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (pendingClaim.mode !== mode)
+      return text("A different connection is pending. Call " + statusTool(pendingClaim.mode) + " to check it. Do not use its link for this request.", true);
+    if (pendingClaim.accessUntil && Date.now() >= pendingClaim.accessUntil)
+      return pollSignIn(false);
     if (!!pendingClaim.staging !== staging) return text("A different approval is pending. Check sign_in_status first.", true);
     if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every((s) => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
@@ -24730,7 +24972,9 @@ async function beginConnection(mode, scopes, site, changeAccess, staging) {
   }
   let r;
   try {
-    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...staging ? { staging_site: site } : {}, ...upgrade ? { extend: true, project_id: upgrade.project } : {}, ...scopes.length ? { scopes } : {} } : { client: "Claude (MCP)" }, !!upgrade);
+    const clientName = server.server.getClientVersion()?.name.toLowerCase() ?? "";
+    const client = /^codex(?:$|[-_ ])/.test(clientName) ? "Codex (MCP)" : /^claude(?:$|[-_ ])/.test(clientName) ? "Claude (MCP)" : "MCP client";
+    r = await publicPost("/api/free/start", mode === "sign_in" ? { client, mode, ...staging ? { staging_site: site } : {}, ...upgrade ? { extend: true, project_id: upgrade.project } : {}, ...scopes.length ? { scopes } : {} } : { client }, !!upgrade);
     if (upgrade && r.status === 200 && r.data?.unchanged && r.data.project_id === upgrade.project && Array.isArray(r.data.scopes) && upgrade.scopes.every((s) => r.data.scopes.includes(s)) && API_KEY) {
       const current = savedCredentials();
       if (current.api_key !== API_KEY || !saveCredentials(API_KEY, upgrade.project, "sign_in", { ...current, scopes: r.data.scopes }))
@@ -24757,7 +25001,16 @@ async function beginConnection(mode, scopes, site, changeAccess, staging) {
     approval.searchParams.set("site", new URL(site).origin);
     r.data.verify_url = approval.href;
   }
-  const made = { staging, upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1e3, mode };
+  const made = {
+    staging,
+    upgrade,
+    accessUntil: mode === "sign_in" && (staging || upgrade || scopes.length > 0) ? Date.now() + Math.min(300, ttl) * 1e3 : void 0,
+    claimCode: r.data.claim_code,
+    userCode: r.data.user_code,
+    verifyUrl: r.data.verify_url,
+    expiresAt: Date.now() + ttl * 1e3,
+    mode
+  };
   savePending(made);
   return presentApproval(made);
 }
@@ -24827,6 +25080,10 @@ async function startFreeStatus(mode = "free") {
     return unreachable();
   }
   if (r.status === 202) {
+    if (pendingClaim.accessUntil && Date.now() >= pendingClaim.accessUntil) {
+      clearPending();
+      return text("The approval window for the requested permissions closed. The old link can only grant reading. Call sign_in again for the same site and permissions. Keep any existing connection and draft.", true);
+    }
     return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
@@ -24976,6 +25233,20 @@ async function connectionStatus(projectId, only) {
   return text(`${await sentenceOf("notion")} ${await sentenceOf("github")}`);
 }
 async function runTool(def, args) {
+  if (def.special === "audit_agent_journey") {
+    if (args.preflight && !args.goal && !args.events) {
+      const g = savedCredentials();
+      const state = !API_KEY ? "unlinked" : keyRejected ? "expired" : KEY_SOURCE === "env" || g.api_key !== API_KEY || g.project_id !== DEFAULT_PROJECT_ID ? "unknown" : g.expires_at && Date.parse(g.expires_at) <= Date.now() ? "expired" : "saved";
+      return text(JSON.stringify({ version: VERSION, ...checkSetup(args.preflight, FLOW_TOOLS, {
+        state,
+        site: g.project_site,
+        product: g.project_id,
+        scopes: g.scopes
+      }) }));
+    }
+    if (!args.goal || !args.events || args.preflight) return text("Provide either preflight alone or a goal with observed events.", true);
+    return text(JSON.stringify(auditJourney(args.goal, args.events)));
+  }
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
   if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check", "run:tests", "write:job_import", "write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true, args.test_staging === true);
@@ -25074,7 +25345,7 @@ for (const def of TOOLS) {
       title: def.title,
       description: def.description,
       inputSchema: def.special ? def.input : { projectId: projectIdInput, ...def.input },
-      annotations: def.special ? (
+      annotations: def.special === "audit_agent_journey" ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } : def.special ? (
         // connecting creates (or reuses) one free project, or a key, only after the person approves it in the browser
         { title: def.title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
       ) : isWriteTool(def) ? (

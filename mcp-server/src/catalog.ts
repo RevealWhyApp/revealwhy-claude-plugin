@@ -1,3 +1,4 @@
+import { auditInput } from "./agent-audit.js";
 /**
  * The RevealWhy MCP tool catalog — one entry per tool, each a thin, typed decoder over a REAL
  * API route that a scoped `rw_…` key can authenticate (projectReadAccess / dashboardReadAccess on
@@ -41,7 +42,7 @@ export interface ToolDef {
   /** JSON body for a write, from the parsed args (and the resolved project, for routes that take it in the body). */
   body?: (args: Record<string, any>, projectId: string) => Record<string, unknown>;
   /** Handled inside the MCP server, not as a keyed project call: connecting a session through a free start. */
-  special?: "start_free" | "start_free_status" | "sign_in" | "sign_in_status";
+  special?: "audit_agent_journey" | "start_free" | "start_free_status" | "sign_in" | "sign_in_status";
   /** Handled inside the MCP server WITH the session's key (spec 19.129): connect links and their status. Counted as an ordinary write/read. */
   handler?: "connect_notion" | "connect_github" | "connection_status";
   /** From the old product (heatmaps, gaze, conversions, journeys). Kept and working; the new flow's tools are in flow-tools.ts. */
@@ -928,6 +929,13 @@ export const TOOLS: ToolDef[] = [
     special: "sign_in",
   },
   {
+    name: "audit_agent_journey",
+    title: "Check an agent journey for friction and missing proof",
+    description: "For RevealWhy setup pass preflight alone with the exact HTTPS site, product ID if known, task and visible unprefixed clientTools. Check includes saving. Otherwise pass goal and events. Evaluate one observed workflow from any agent or MCP product locally, even before sign-in. Supply ordered events for one goal. Use numeric aliases, never raw arguments, keys, messages or links. Count actual approval prompts only, not status polls. Reported completion alone is not evidence. Does not execute tools or upload results.",
+    scope: "none", input: auditInput, special: "audit_agent_journey",
+    path: () => { throw new Error("Local audit has no API path"); },
+  },
+  {
     name: "sign_in_status",
     title: "Finish signing in",
     description:
@@ -1101,7 +1109,7 @@ export const TOOLS: ToolDef[] = [
  * product: it keeps working and now says so in its description and its `legacy` flag. The new flow's tools are in
  * flow-tools.ts (setup, run, results, fixing, report, automate).
  */
-export const NOT_LEGACY: ReadonlySet<string> = new Set(["add_product", "start_free", "start_free_status", "sign_in", "sign_in_status", "connect_notion", "connect_github", "connection_status", "list_findings", "get_finding", "get_finding_evidence", "report_fix", "set_finding_status", "list_agent_tasks", "get_agent_task"]);
+export const NOT_LEGACY: ReadonlySet<string> = new Set(["audit_agent_journey", "add_product", "start_free", "start_free_status", "sign_in", "sign_in_status", "connect_notion", "connect_github", "connection_status", "list_findings", "get_finding", "get_finding_evidence", "report_fix", "set_finding_status", "list_agent_tasks", "get_agent_task"]);
 for (const t of TOOLS) {
   if (NOT_LEGACY.has(t.name)) continue;
   t.legacy = true;

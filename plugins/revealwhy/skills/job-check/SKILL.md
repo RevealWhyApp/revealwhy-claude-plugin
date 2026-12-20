@@ -4,6 +4,13 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 ---
 
 # Job check
+## Checking an agent or MCP product
+For RevealWhy installation or permission trouble, call `audit_agent_journey` with preflight only. Supply the intended site, product ID if known and task (inspect, check with saving, or create_and_check). Include the actual unprefixed tool names from client discovery if available. If a tool exists on the server but is missing in the client, reload the plugin before requesting any new access. A local grant is a hint. Verify actual readiness before acting.
+Use `audit_agent_journey` locally for each requested outcome, including RevealWhy itself. Start with the user's goal in a clean client. Discover the available tools and use the product normally. Keep a chronological record of actual prompts, tool availability, grants, refusals, lost context and results. Never paste transcripts, access links or credentials into the audit. Give each distinct permission and record a numeric alias. Reuse an alias only for the same scope and product or the same object. Status polls are not approval prompts.
+- For installation verify the required tools actually appear in the client. A successful install command alone is insufficient.
+- For a save, reopen the exact result and compare its content. For a handover, check receipt in the receiving account. Audit these as separate goals. Include any premature success claim at the step where it happened.
+- Report the first obstacle, who had to intervene, what was verified and what remains unknown. Compare repeat runs only for the same task, client, role and permissions. This local review does not itself run or save a browser check.
+
 ## Discover roles and jobs for any product
 When asked to understand a product or suggest journeys, call `find_journeys(discover:true)` first. Follow its discovery steps even if the catalog is empty. The assistant does the reasoning. Use the owner's intent and authorized visible UI only. Do not ask for CSV, credentials, button paths or role IDs. For each distinct responsibility describe the situation, desired outcome, evidence and assumptions. Separate roles from personas. Reuse existing roles and IDs. Include alternatives, handovers, and recovery. Present a compact role → goal → success review before saving. Keep drafts in chat with read-only access. Never claim that a proposal or a readiness check proves a journey worked.
 ## Run, explain, send and verify

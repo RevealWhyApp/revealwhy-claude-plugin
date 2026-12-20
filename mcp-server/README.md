@@ -41,7 +41,7 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (122: 70 read-only, 47 writes, 5 that connect without a key)
+## Tools (123: 71 read-only, 47 writes, 5 that connect without a key)
 
 Use `journey_episode` for a protected evidence link, `journey_story` to trace roles and alternatives, `prepare_journey` before walking a chain, `review_journey` after saving and `journey_notion` or `journey_github` for reviewed exports.
 ## Start with a situation
@@ -62,7 +62,7 @@ Use `create_journey_study` with the current journey ID and version, a verified H
 
 A browser step does not publish a result. Review evidence before uploading with job-check. Preview each external ticket and confirm its destination before sending. If the machine uses a network proxy, use a current Node.js release with environment proxy support. Restart Claude Code after plugin installation.
 
-Every tool except the connect-without-a-key tools (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`,
+Every tool except the local audit and the connect-without-a-key tools (`start_free`, `start_free_status`, `sign_in`, `sign_in_status`,
 `add_product`) takes an optional `projectId`, which defaults to `REVEALWHY_PROJECT_ID`.
 
 | Area | Tool | What it answers |
@@ -71,6 +71,7 @@ Every tool except the connect-without-a-key tools (`start_free`, `start_free_sta
 | | `start_free_status` | Whether they approved. Once they have, this session has a read-only key for that project |
 | | `sign_in` | An existing account: one link and a short code; the person picks their product and ticks what the assistant may do beyond reading (`scopes`) |
 | | `sign_in_status` | Whether they approved. Once they have, this session is signed in to that product; the key is saved on this computer, never shown |
+| Local | `audit_agent_journey` | Check one observed installation, connection, run, save or handover. Numeric aliases only. No account or network required. |
 | | `connect_notion` | One link the product's owner opens to connect Notion (the existing browser flow); nothing secret passes through the chat |
 | | `connect_github` | The same for GitHub |
 | | `connection_status` | Whether Notion and GitHub are connected; after a connect link it waits up to about 25 seconds, then answers in one sentence |

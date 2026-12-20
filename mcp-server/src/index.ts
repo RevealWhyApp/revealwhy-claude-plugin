@@ -17,6 +17,7 @@ if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || proces
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod/v3";
+import { auditJourney, checkSetup } from "./agent-audit.js";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, renameSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -24,7 +25,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.27.2";
+export const VERSION = "2.28.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -323,7 +324,7 @@ const projectIdInput = z
 type Mode = "free" | "sign_in";
 type Upgrade = { inPlace?: boolean; project: string; scopes: string[] };
 const editHelp = 'If the owner wants to save this journey and editing is missing, call the existing MCP tool sign_in with arguments {"change_access":true,"scopes":["write:jobs"]}. There is no separate change_access tool. Show the clickable link and code immediately. After approval call sign_in_status, verify the product and editing access, then preview again before saving.';
-type Pending = { staging?: boolean; upgrade?: Upgrade; claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
+type Pending = { accessUntil?: number; staging?: boolean; upgrade?: Upgrade; claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
 let pendingClaim: Pending | null = null;
 
 /**
@@ -339,7 +340,7 @@ function savePending(p: Pending): void {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     try { chmodSync(dir, 0o700); } catch { /* a shared parent we do not own: the file itself is still 0600 */ }
     const tmp = `${PENDING_FILE}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ claim_code: p.claimCode, user_code: p.userCode, verify_url: p.verifyUrl, expires_at: p.expiresAt, mode: p.mode, upgrade: p.upgrade, staging:p.staging, api_url: API_URL }), { mode: 0o600, flag: "w" });
+    writeFileSync(tmp, JSON.stringify({ claim_code: p.claimCode, user_code: p.userCode, verify_url: p.verifyUrl, expires_at: p.expiresAt, access_until:p.accessUntil, mode: p.mode, upgrade: p.upgrade, staging:p.staging, api_url: API_URL }), { mode: 0o600, flag: "w" });
     chmodSync(tmp, 0o600);
     renameSync(tmp, PENDING_FILE);
   } catch (e) {
@@ -357,7 +358,7 @@ function loadPending(now = Date.now()): void {
     const o = JSON.parse(readFileSync(PENDING_FILE, "utf8"));
     const ok = o && typeof o.claim_code === "string" && typeof o.user_code === "string" && typeof o.verify_url === "string"
       && typeof o.expires_at === "number" && (o.mode === "free" || o.mode === "sign_in") && o.api_url === API_URL && o.expires_at > now;
-    if (ok) { pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, mode: o.mode, upgrade: o.upgrade, staging:o.staging===true }; return; }
+    if (ok) { pendingClaim = { claimCode: o.claim_code, userCode: o.user_code, verifyUrl: o.verify_url, expiresAt: o.expires_at, accessUntil:typeof o.access_until==="number"?o.access_until:undefined, mode: o.mode, upgrade: o.upgrade, staging:o.staging===true }; return; }
   } catch { /* unreadable: removed below */ }
   clearPending();
 }
@@ -488,6 +489,10 @@ async function beginConnection(mode: Mode, scopes: string[], site: string|undefi
   // A start already waiting: the same link again, rather than a second start (5 an hour per network).
   loadPending();
   if (pendingClaim && Date.now() < pendingClaim.expiresAt) {
+    if (pendingClaim.mode !== mode)
+      return text("A different connection is pending. Call "+statusTool(pendingClaim.mode)+" to check it. Do not use its link for this request.",true);
+    if (pendingClaim.accessUntil && Date.now() >= pendingClaim.accessUntil)
+      return pollSignIn(false);
     if (!!pendingClaim.staging !== staging) return text("A different approval is pending. Check sign_in_status first.",true);
     if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every(s => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
@@ -515,7 +520,9 @@ async function beginConnection(mode: Mode, scopes: string[], site: string|undefi
   }
   let r: Awaited<ReturnType<typeof publicPost>>;
   try {
-    r = await publicPost("/api/free/start", mode === "sign_in" ? { client: "Claude (MCP)", mode, ...(staging ? {staging_site:site} : {}), ...(upgrade ? {extend:true,project_id:upgrade.project} : {}), ...(scopes.length ? { scopes } : {}) } : { client: "Claude (MCP)" }, !!upgrade);
+    const clientName=server.server.getClientVersion()?.name.toLowerCase()??"";
+    const client=/^codex(?:$|[-_ ])/.test(clientName)?"Codex (MCP)":/^claude(?:$|[-_ ])/.test(clientName)?"Claude (MCP)":"MCP client";
+    r = await publicPost("/api/free/start", mode === "sign_in" ? { client, mode, ...(staging ? {staging_site:site} : {}), ...(upgrade ? {extend:true,project_id:upgrade.project} : {}), ...(scopes.length ? { scopes } : {}) } : { client }, !!upgrade);
     if (upgrade && r.status === 200 && r.data?.unchanged && r.data.project_id === upgrade.project &&
         Array.isArray(r.data.scopes) && upgrade.scopes.every(s=>r.data.scopes.includes(s)) && API_KEY) {
       const current=savedCredentials();
@@ -544,7 +551,9 @@ async function beginConnection(mode: Mode, scopes: string[], site: string|undefi
     approval.searchParams.set("site",new URL(site).origin);
     r.data.verify_url = approval.href;
   }
-  const made: Pending = { staging, upgrade, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
+  const made: Pending = { staging, upgrade,
+    accessUntil: mode==="sign_in" && (staging || upgrade || scopes.length>0)
+      ? Date.now()+Math.min(300,ttl)*1000 : undefined, claimCode: r.data.claim_code, userCode: r.data.user_code, verifyUrl: r.data.verify_url, expiresAt: Date.now() + ttl * 1000, mode };
   savePending(made);
   return presentApproval(made);
 }
@@ -615,6 +624,12 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     return unreachable();
   }
   if (r.status === 202) {
+    // Check for a completed grant first. The server still accepts read-only approvals
+    // after the optional permission window closes, but they cannot satisfy this request.
+    if (pendingClaim.accessUntil && Date.now() >= pendingClaim.accessUntil) {
+      clearPending();
+      return text("The approval window for the requested permissions closed. The old link can only grant reading. Call sign_in again for the same site and permissions. Keep any existing connection and draft.",true);
+    }
     return text(approvalMessage(pendingClaim) + "\nNot approved yet.");
   }
   if (r.status === 429) return text(`Checked too often. ${waitHint(r.retryAfter)} The link stays valid until it expires.`, true);
@@ -794,6 +809,18 @@ async function connectionStatus(projectId: string, only?: Provider): Promise<Too
 }
 
 async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolResult> {
+  if (def.special === "audit_agent_journey") {
+    if(args.preflight && !args.goal && !args.events){
+      const g=savedCredentials();
+      const state=!API_KEY?"unlinked":keyRejected?"expired":KEY_SOURCE==="env"||g.api_key!==API_KEY||g.project_id!==DEFAULT_PROJECT_ID?"unknown":
+        g.expires_at && Date.parse(g.expires_at)<=Date.now()?"expired":"saved";
+      return text(JSON.stringify({version:VERSION,...checkSetup(args.preflight,FLOW_TOOLS,{
+        state,site:g.project_site,product:g.project_id,scopes:g.scopes
+      })}));
+    }
+    if(!args.goal || !args.events || args.preflight) return text("Provide either preflight alone or a goal with observed events.",true);
+    return text(JSON.stringify(auditJourney(args.goal,args.events)));
+  }
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
   if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true);
@@ -902,7 +929,7 @@ for (const def of TOOLS) {
       title: def.title,
       description: def.description,
       inputSchema: def.special ? def.input : { projectId: projectIdInput, ...def.input },
-      annotations: def.special
+      annotations: def.special === "audit_agent_journey" ? { readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:false } : def.special
         ? // connecting creates (or reuses) one free project, or a key, only after the person approves it in the browser
           { title: def.title, readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
         : isWriteTool(def)
