@@ -789,6 +789,36 @@ const work: FlowTool[] = [
   },
 
   {
+    name:"prepare_test_team",title:"Prepare an isolated RevealWhy team member",scope:"write:setup",write:true,
+    description:"Only for the managed RevealWhy self-test. Use a returning owner journey and a shared member journey on computer. Start both browsers and sign in. Use the owner to invite only the assigned managed member, then open the invitation in the member browser while the owner session is still open. Inspect the preview before joining. Never repeat an uncertain submission. Stop both sessions and verify access separately through a fresh read-only walk. No external email or owner grants.",
+    input:{id:journeyId,version:z.number().int().positive(),side:z.enum(["owner","member"]),session:z.string().uuid().optional(),
+      action:z.enum(["start","sign_in_page","signin","settings","team","invite","address","make","receive","join","look","down","stop"])},
+    run:async(a,c)=>{
+      if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
+      if((a.action==="start")===!!a.session)return bad("Use a new session only for start. Keep the same session for subsequent steps.");
+      const owner=a.side==="owner";
+      const click=(name:string)=>({action:"click",name});
+      const actions:Record<string,Record<string,string>>={
+        start:{action:"start"},sign_in_page:click("Sign in"),signin:{action:"signin"},look:{action:"look"},
+        down:{action:"scroll",direction:"down"},stop:{action:"stop"},
+      };
+      if(owner)Object.assign(actions,{settings:click("Product settings"),team:click("Team access"),invite:click("Invite someone"),
+        address:{action:"recipient",label:"Their e-mail address",role:"member"},make:click("Make the invitation")});
+      else Object.assign(actions,{receive:{action:"team_invite"},join:click("Join")});
+      if(!Object.hasOwn(actions,a.action))return bad("That step belongs to the other test role.");
+      const session=a.session??randomUUID();
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{
+        site:"https://my.revealwhy.com",version:a.version,id:a.id,device:"computer",session,
+        ownerSetup:owner?"invite_member":"join_team",step:actions[a.action]
+      });
+      if(!r.ok)return bad(r.error+" Inspect the last screen before any retry.");
+      if(a.action==="stop")return ok("Test browser closed.");
+      const image=r.data?.image;
+      if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo"))return bad("No confirmed screen. Do not retry a submission.");
+      return {text:json({session,side:a.side,signedIn:r.data.signedIn===true,verified:false}),image};
+    }
+  },
+  {
     name:"prepare_returning_owner",title:"Prepare the managed owner’s first demo product",scope:"write:setup",write:true,
     input:{id:journeyId,version:z.number().int().positive(),device:walkDevice,firstJourney:z.object({
       role:z.string().trim().min(1).max(50),goal:z.string().trim().min(1).max(180),criterion:z.string().trim().min(1).max(180)

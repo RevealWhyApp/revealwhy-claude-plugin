@@ -48,3 +48,31 @@ export function firstJourneyRequest(request, origin, product) {
       Object.keys(body).every(k=>['base_version','schema','source','jobs','roles'].includes(k));
   } catch {return false;}
 }
+
+// A team fixture can expose only a single demo product. Require the workspace
+// from the signed-in product list, never a caller-provided workspace or address.
+export function teamWorkspace(products) {
+  if (!Array.isArray(products) || products.length !== 1 || !ownedDemo(products)) return;
+  const p = products[0];
+  if (p.viewer_is_owner === true && typeof p.workspace_id === 'string' &&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.workspace_id)) return p.workspace_id;
+}
+
+export function teamRequest(request, origin, {workspace, member, token, previewed}) {
+  if (origin !== 'https://my.revealwhy.com' || !['fetch','xhr'].includes(request.resourceType())) return;
+  const path = request.url(), api='https://beta.revealwhy.com/api/';
+  const op = workspace && member && path === api+'organizations/'+workspace+'/invites' ? 'invite'
+    : token && /^[a-f0-9]{64}$/.test(token) && path === api+'organization-invites/preview' ? 'preview'
+    : token && previewed && /^[a-f0-9]{64}$/.test(token) && path === api+'organization-invites/accept' ? 'accept' : null;
+  if (!op) return;
+  const h=request.headers();
+  if (Object.keys(h).some(k=>/method|override/i.test(k) && k!=='access-control-request-method')) return;
+  if (request.method()==='OPTIONS') return h['access-control-request-method']==='POST' ? 'options' : undefined;
+  if (request.method()!=='POST' || !/^application\/json(?:;|$)/i.test(h['content-type']||'') ||
+      !/^Bearer /i.test(h.authorization||'')) return;
+  try {
+    const b=JSON.parse(request.postData());
+    if (op==='invite' ? b.role==='member' && b.email===member && Object.keys(b).length===2
+      : b.token===token && Object.keys(b).length===1) return op;
+  } catch { /* malformed input */ }
+}

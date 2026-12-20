@@ -57,6 +57,8 @@ Check sign_in_status first. Before a signed-in walk read prepare_journey.rolePla
 
 For every sign-in request, show the complete clickable approval URL and matching code in your very next visible chat message. Stop there. Never wait in the background before showing the link. After the owner replies, finish the original request.
 
+For RevealWhy's own designated self-test workspace only, prepare a shared account separately from an inspection. Use `prepare_test_team` with the returning owner and shared member tasks. Keep the two session IDs separate. Check for existing access first. Only the managed member can receive the invitation. Inspect the preview and verify the member role before joining. Never paste an invitation URL or token. If delivery fails, inspect pending invitations before replacing a lost test link. Stop both setup sessions and start a fresh read-only walk to assess the member experience. Setup does not count as a completed walk.
+
 ## Add a missing role
 
 If the owner gives a test email and says it shares the team's test password, keep the email out of reports and never ask for the password in chat. Check the exact approved site and test copy, the saved journey role ID, and the matching signed-in user kind. The role ID and kind can differ. Use an existing kind when it fits. Create a missing kind with add_kind only when authorized.

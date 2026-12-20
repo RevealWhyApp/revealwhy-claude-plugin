@@ -23,7 +23,7 @@
  */
 import { identityReturn } from './identity-return.mjs';
 import { labelIncompleteFrame } from './read-only-frame.mjs';
-import { permitsApiRead, ownerSetupRequest, ownedDemo, firstJourneyRequest } from './read-api.mjs';
+import { teamWorkspace, teamRequest, permitsApiRead, ownerSetupRequest, ownedDemo, firstJourneyRequest } from './read-api.mjs';
 import { meaningMonitor } from './meaning.mjs';
 const reviewMeaning = meaningMonitor();
 import http from 'node:http';
@@ -3753,10 +3753,33 @@ const ROUTE_HANDLER = async (route) => {
   }
 };
 let setupSent = false, demoProduct;
+const teamSetup = { member:env.JC_TEAM_MEMBER };
 async function guardedRoute(route) {
   if (env.JC_PRIVATE_WALK === '1') {
     const request = route.request();
     const u = new URL(request.url());
+    if (!setupSent && env.JC_TEAM_SETUP === '1' && u.origin===readApi &&
+        request.frame() === page.mainFrame() && !request.redirectedFrom()) {
+      const op = teamRequest(request, new URL(page.url()).origin, teamSetup);
+      if (op) {
+        if (op==='invite' && teamSetup.allowedFor!==teamSetup.workspace) return route.abort('blockedbyclient');
+        if (op==='invite' || op==='accept') setupSent=true;
+        const response=await route.fetch({maxRedirects:0,timeout:18000});
+        if (response.status()>=300 && response.status()<400) return route.abort('blockedbyclient');
+        if (op==='invite' && response.status()===201) {
+          const b=await response.json();
+          if (b.role!=='member'||b.email!==teamSetup.member||!/^[a-f0-9]{64}$/.test(b.token)||
+              b.accept_url!==START.origin+'/app/invite#token='+b.token) return route.abort('blockedbyclient');
+          // Only the paired runner receives the single-use fragment. Never
+          // render it in the sender's DOM, screenshots or the walk response.
+          process.send?.({teamInvite:b.token});
+          return route.fulfill({response,json:{id:b.id,email:b.email,role:b.role,expires_at:b.expires_at,
+            accept_url:'Private handover to the managed test member'}});
+        }
+        if (op==='preview' && response.ok()) teamSetup.previewed=(await response.json()).role==='member';
+        return route.fulfill({response});
+      }
+    }
     if (!setupSent && ['1','first_journey'].includes(env.JC_OWNER_SETUP) && u.origin === readApi &&
         request.frame() === page.mainFrame() && !request.redirectedFrom() &&
         (env.JC_OWNER_SETUP === '1' ? ownerSetupRequest(request, new URL(page.url()).origin)
@@ -4116,10 +4139,26 @@ async function guardedRoute(route) {
 await context.route('**/*', ROUTE_HANDLER);
 // the product's other answers: a marked cookie rotating or set elsewhere, and "who am I" answers naming another account
 const CONTEXT_RESPONSE = async (r) => {
-  if (env.JC_OWNER_SETUP === 'first_journey' && r.url() === readApi + '/api/products' &&
+  if (env.JC_TEAM_MEMBER && teamSetup.workspace && r.request().method()==='GET' &&
+      r.url()===readApi+'/api/organizations/'+teamSetup.workspace+'/invites') {
+    teamSetup.allowedFor=undefined;
+    try {
+      const invites=await r.json();
+      // The normal invitation form replaces the previous link if a managed
+      // pair was lost. Never replace a pending owner invitation.
+      if (r.ok() && Array.isArray(invites) && invites.every(i=>typeof i.email==='string' &&
+        (i.status==='expired'||i.email.toLowerCase()!==teamSetup.member.toLowerCase()||i.role==='member'))) teamSetup.allowedFor=teamSetup.workspace;
+    } catch {}
+  }
+  if ((env.JC_OWNER_SETUP === 'first_journey' || env.JC_TEAM_MEMBER) && r.url() === readApi + '/api/products' &&
       r.request().method() === 'GET' && r.status() === 200) {
     demoProduct = undefined;
-    try { demoProduct = ownedDemo((await r.json()).products); } catch {}
+    teamSetup.workspace=undefined;
+    try {
+      const {products}=await r.json();
+      demoProduct=ownedDemo(products);
+      if (env.JC_TEAM_MEMBER) teamSetup.workspace=teamWorkspace(products);
+    } catch {}
   }
   if (!SESSION.active && !SESSION.inSignIn) return;
   try {
@@ -5580,6 +5619,14 @@ async function act(a) {
       await page.mouse.move(at[0], at[1]);
       await page.mouse.wheel(dx * Math.round(vp.width * 0.7), dy * Math.round(vp.height * 0.7));
       return view(`${a.action} ${dir}`);
+    }
+    case 'team_invite': {
+      if (!hosted || env.JC_TEAM_SETUP!=='1' || env.JC_TEAM_MEMBER || teamSetup.token ||
+          START.origin!=='https://my.revealwhy.com' || !/^[a-f0-9]{64}$/.test(a.teamToken))
+        return {refused:'No managed invitation.'};
+      teamSetup.token=a.teamToken;
+      await page.goto(START.origin+'/app/invite#token='+teamSetup.token,{waitUntil:'domcontentloaded',timeout:25000});
+      return view('Review the team invitation');
     }
     case 'reopen': {
       // Check the current permalink as a fresh GET. Never replay a form POST,
