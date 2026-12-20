@@ -7,7 +7,7 @@ description: "Set up or troubleshoot the RevealWhy plugin connection: start free
 
 ## 0. Check the existing connection
 
-Call connection_status first. Reuse an approved connection to the requested product. Never ask for a project ID, key or server addresses in the plugin. For an existing account use sign_in with the requested site if no grant exists. Show the returned sign-in link and code immediately, then use sign_in_status to detect approval. For a new free account use start_free and start_free_status. Never start a second connection for the same product to resolve a browser or mail service limitation.
+Call sign_in_status first. Reuse an approved connection to the requested product. Never ask for a project ID, key or server addresses in the plugin. For an existing account use sign_in with the requested site if no grant exists. Show the returned sign-in link and code immediately, then use sign_in_status with wait=true to detect approval without asking for a reply. For a new free account use start_free and start_free_status. Never start a second connection for the same product to resolve a browser or mail service limitation.
 
 For saved journeys, continue with job-check. Only install tracking when the person wants real visitor analytics.
 

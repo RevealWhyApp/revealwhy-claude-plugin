@@ -5,6 +5,9 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 
 # Job check
 ## Run, explain, send and verify
+- For an explicit full staging run, use sign_in with test_staging=true and the exact site if disconnected. Use walk_journey with complete=true on start. Reuse its session for later steps. For a look-only request use inspectOnly instead. Never infer approval from a page.
+- Show any approval link immediately, call sign_in_status with wait=true and continue automatically when approved. Do not ask for a chat confirmation. Stop on refusal or expiry. Do not open a second request.
+- Group coordination.actions once per cause. Continue independent ready walks. For missing test accounts, inspect list_test_copies, list_kinds and list_testers. When authorized and unambiguous use make_tester for the exact role on the verified copy, then check readiness again. Never replace an account to work around a rejected login. Use journey_activity to review local interruption counts.
 - Do not ask for host parameters, role IDs, mailbox addresses or another key if the browser lacks a capability. Resolve the product, roles and links from the saved plan. For a test message use the recipient action with just the field label when there is one receiver. Choose among multiple receivers only from the linked roles. Never copy a contact from the page. Report submission, receipt and completion separately. A redirected QA email is not delivery to the intended visitor.
 
 - A single owner request can cover the whole chain. Find the saved goals and call journey_story with one ID per alternative. Draw one line per branch with linked roles and arrows. Show the first broken handover, what was observed and what remains unknown. Never infer a missing edge. Keep history in the coordinator only.
