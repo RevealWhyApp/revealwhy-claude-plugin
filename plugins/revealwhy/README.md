@@ -163,9 +163,9 @@ of just those steps. The problem closes, or it comes back.
 | `why_could_not_tell` | Why a goal could not be told | read (`read:findings`) |
 | `journey_episode` | Open the exact issue behind a RevealWhy link | read (`read:job_check`) |
 | `journey_story` | Trace a journey across roles, devices and saved checks | read (`read:job_check`) |
-| `prepare_journey` | Prepare a fresh journey or recheck | read (`run:tests`) |
+| `prepare_journey` | Prepare a fresh journey or recheck | read (`read:job_check`) |
 | `review_journey` | Explain the latest saved check and compare equivalent attempts | read (`read:job_check`) |
-| `journey_readiness` | Check what can run | read (`run:tests`) |
+| `journey_readiness` | Check what can run | read (`read:job_check`) |
 | `find_journeys` | Find saved journeys without revealing earlier outcomes | read (`read:job_check`) |
 | `list_jobs` | The product's jobs and their latest checks | read (`read:job_check`) |
 | `get_latest_results` | The latest job check, short | read (`read:job_check`) |
