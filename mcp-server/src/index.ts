@@ -23,7 +23,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.24.0";
+export const VERSION = "2.24.1";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -169,6 +169,7 @@ const walkReasons = new Map<string, string>([
   ["invalid_step", "Check the step and the original walk parameters."],
   ["walk_expired", "This browser session ended. Start a fresh attempt and keep the previous one inconclusive."],
   ["staging_unavailable","Check verification and pause settings for the exact staging environment. Do not reconnect."],
+  ["choose_receiving_role","Several roles can receive this request. Choose the intended role from prepare_journey. Do not copy addresses from the site."],
   ["missing_test_inbox","Check that the recipient role has an active agent-approved test inbox on this staging environment."],
   ["staging_consent_required","Check sign_in_status. Use sign_in with test_staging=true and this exact site once if the owner requested staging actions."],
   ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission. A blocked action is inconclusive. Keep the existing connection."],

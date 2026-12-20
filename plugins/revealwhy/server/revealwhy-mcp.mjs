@@ -23280,7 +23280,7 @@ var work = [
     scope: "run:tests",
     write: false,
     input: { id: journeyId, site: external_exports.string().url(), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
-    description: "Start a fresh run or retest. Reads the current version and dependencies. For invitations include login, write and delivery. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
+    description: "Start a fresh run or retest. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run: async (a, c) => {
       const call = c.raw ?? c.api;
       const list = await call(p(c.projectId) + "/jobs");
@@ -23298,7 +23298,7 @@ var work = [
         started: false,
         plan: home + "/journeys/" + enc2(a.id),
         setup: home + "/setup/site",
-        walks: r.data.walks.map((w) => ({ id: w.id, role: w.role, device: w.device, after: w.after, required: w.required, state: w.state, blocks: w.blocks, next: w.next })),
+        walks: r.data.walks.map((w) => ({ id: w.id, role: w.role, device: w.device, after: w.after, receivers: w.receivers, required: w.required, state: w.state, blocks: w.blocks, next: w.next })),
         nextOffset: r.data.nextOffset
       }));
     }
@@ -23451,11 +23451,11 @@ var work = [
         external_exports.object({ action: external_exports.enum(["start", "look", "signin", "wait", "back", "stop"]) }).strict(),
         external_exports.object({ action: external_exports.literal("click"), name: short, index: external_exports.number().int().min(1).max(50).optional() }).strict(),
         external_exports.object({ action: external_exports.literal("scroll"), direction: external_exports.enum(["up", "down", "left", "right"]) }).strict(),
-        external_exports.object({ action: external_exports.literal("recipient"), label: short, role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/) }).strict(),
+        external_exports.object({ action: external_exports.literal("recipient"), label: short, role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional() }).strict(),
         external_exports.object({ action: external_exports.literal("type"), label: short, text: external_exports.string().max(400) }).strict()
       ])
     },
-    description: "Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description: "Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
       if (a.inspectOnly && (a.requiresSiteWrite || a.requiresDelivery)) return bad("Choose inspection or execution for this session.");
       if (a.step.action === "start" && !a.inspectOnly) {
@@ -23972,7 +23972,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.24.0";
+var VERSION = "2.24.1";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -24071,6 +24071,7 @@ var walkReasons = /* @__PURE__ */ new Map([
   ["invalid_step", "Check the step and the original walk parameters."],
   ["walk_expired", "This browser session ended. Start a fresh attempt and keep the previous one inconclusive."],
   ["staging_unavailable", "Check verification and pause settings for the exact staging environment. Do not reconnect."],
+  ["choose_receiving_role", "Several roles can receive this request. Choose the intended role from prepare_journey. Do not copy addresses from the site."],
   ["missing_test_inbox", "Check that the recipient role has an active agent-approved test inbox on this staging environment."],
   ["staging_consent_required", "Check sign_in_status. Use sign_in with test_staging=true and this exact site once if the owner requested staging actions."],
   ["step_refused", "The browser could not complete this action. Use look once in the same session. Do not repeat a submission. A blocked action is inconclusive. Keep the existing connection."],
