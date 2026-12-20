@@ -5,24 +5,21 @@ description: "Set up or troubleshoot the RevealWhy plugin connection: start free
 
 # RevealWhy setup
 
-## 0. No account yet? Start free from here
+## 0. Check the existing connection
 
-If RevealWhy is not connected (tools answer "REVEALWHY_API_KEY is not set"), call `start_free`. Give the person the
-link and the code it returns; they sign up or sign in and approve in the browser. Then call `start_free_status` every
-few seconds until it says connected. The session gets a key to their one free project (no card), saved for the next
-session. It reads; it can also report fixes and run AI shoppers and checks only if the person ticked those boxes when approving
-(otherwise `report_fix` and `start_journey_check` answer 403: ask them to approve a new start with the box ticked, or
-to make a key under Keys at https://my.revealwhy.com/p/<product id>/keys). Continue with section 1 to install tracking (`get_tracking_snippet`).
+Call connection_status first. Reuse an approved connection to the requested product. Never ask for a project ID, key or server addresses in the plugin. For an existing account use sign_in with the requested site if no grant exists. Show the returned sign-in link and code immediately, then use sign_in_status to detect approval. For a new free account use start_free and start_free_status. Never start a second connection for the same product to resolve a browser or mail service limitation.
+
+For saved journeys, continue with job-check. Only install tracking when the person wants real visitor analytics.
 
 ## 1. Account and tracking
 
-RevealWhy needs its tracking snippet on the user's site before any tool returns data. If the site's code is in
+Visitor analytics need the tracking snippet. If the site's code is in
 this workspace, install it yourself with the `revealwhy-install` skill. Otherwise send them to
 https://my.revealwhy.com to add their site (the dashboard calls it a **product**; the API and these tools call it a
 project) and copy the snippet from **Settings → Tracking code** (or use the
 Shopify / Webflow / WordPress connections under **Settings → Connections**).
 
-## 2. Scoped API key
+## 2. Optional standalone MCP key
 
 In RevealWhy: **Keys** (https://my.revealwhy.com/p/<product id>/keys) → **Make a key**, scopes **read:analytics** and **read:findings**
 (add **write:findings** to report fixes and draft tests, goals and user tests, **run:synthetic** for the labelled
@@ -31,8 +28,6 @@ The key starts with `rw_` and is shown once. Prefer this over the site's trackin
 
 Never ask the user to paste the key into the chat; transcripts persist.
 
-- **Plugin users:** Claude Code asked for the key and project ID at install. To change them, run
-  `/plugin configure revealwhy@revealwhy`. The key is kept in Claude Code's secure credential store.
 - **Standalone MCP server:** set the values in the shell profile or MCP config, never in chat:
 
 ```bash
