@@ -581,7 +581,124 @@ const stagingBrowser={
   mode:"staging", stagingApproved:true, canChangeSite:false, canSend:false,
   guidance:"Staging access is approved. Check journey_readiness for live route availability. Use inspectOnly for separate read-only inspection."
 };
+function journeyTicketTool(target:"github"|"notion"):FlowTool {
+  return {
+    name:"journey_"+target,title:"Review or send journey issues to "+(target==="github"?"GitHub":"Notion"),scope:"write:tickets",write:true,
+    description:"Preview up to five current issues for one journey. Omit approve first. Review masked content, then only on explicit owner request pass the returned key/hash pairs as approve. Queued is not delivered. Run review_journey to check delivery. Do not retry unconfirmed submissions blindly.",
+    input:{id:journeyId,keys:z.array(z.string().regex(/^fp_[a-f0-9]{8}$/)).min(1).max(5),approve:z.array(z.object({key:z.string(),hash:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(1).max(5).optional()},
+    run:async(a,c)=>{
+      const call=c.raw??c.api;
+      const r=await call(p(c.projectId)+"/jobs/journeys/"+enc(a.id));
+      if(!r.ok)return bad(r.error);
+      const keys=[...new Set<string>(a.keys)],j=r.data,preview=[],results=[];
+      const path=(key:string)=>p(c.projectId)+"/job-check/findings/"+enc(key)+"/ticket";
+      if(j.key!==a.id || !j.checks[0] || keys.some(k=>!j.links.some((l:any)=>l.kind==="finding"&&l.ref===k&&l.status==="open"&&l.last_check===j.checks[0].source_ref)))
+        return bad("Refresh the journey. Only current open issues can be sent.");
+      for(const key of keys){
+        const q=await call(path(key)+"/preview?to="+target);
+        if(!q.ok)return bad(q.error);
+        if(q.data.key!==key||q.data.to!==target)return bad("Preview mismatch.");
+        if(q.data.existing){results.push({key,status:q.data.existing.status,url:q.data.existing.url});continue;}
+        if(q.data.public_ok_needed)return bad("Public repository. Review GitHub sharing settings before sending.");
+        if(a.approve&&!a.approve.some((x:any)=>x.key===key&&x.hash===q.data.hash))return bad("Preview changed. Nothing sent. Review again.");
+        preview.push({key,hash:q.data.hash,content:untrusted(JSON.stringify(q.data.rendered))});
+      }
+      if(!a.approve)return ok(json({preview,existing:results}));
+      for(const {key,hash} of preview){
+        const post=await call(path(key),"POST",{target,hash});
+        if(!post.ok)return bad(json({results,unconfirmed:key,error:post.error,stopped:true}));
+        const t=post.data.ticket;
+        results.push({key,status:t.state??t.status,url:t.url});
+      }
+      return ok(json({results}));
+    }
+  };
+}
+
 const work: FlowTool[] = [
+  {
+    name:"journey_episode",title:"Open the exact issue behind a RevealWhy link",scope:"read:job_check",write:false,
+    input:{link:z.string().url().max(1000)},
+    description:"Use a shared protected episode URL from journey_story or review_journey. Return only this product's saved observation, visitor, step, impact and proposed fix. Do not fetch a user URL or substitute a newer check.",
+    run:async(a,c)=>{
+      const u=new URL(a.link),base=new URL(appUrl());
+      const match=u.pathname.match(/^\/p\/([^/]+)\/journeys\/([A-Za-z0-9_-]{1,16})$/);
+      const key=u.searchParams.get("episode")??"",check=u.searchParams.get("check")??"";
+      if(u.origin!==base.origin||u.username||u.password||u.hash||!match||match[1]!==enc(c.projectId)||
+        [...u.searchParams].length!==2||!/^fp_[a-f0-9]{8}$/.test(key)||!/^ji_[a-f0-9]{24}$/.test(check))
+        return bad("Use a protected issue link for the connected product.");
+      const id=match[2]!,call=c.raw??c.api;
+      const imp=await call(p(c.projectId)+"/job-imports/"+enc(check));
+      if(!imp.ok)return bad(imp.error);
+      const rows=imp.data.findings.filter((f:any)=>f.job_id===id&&f.key===key);
+      if(imp.data.id!==check||rows.length!==1)return bad("This check has no unique matching issue for that journey.");
+      const f=rows[0];
+      return ok(json({id,key,check,link:u.href,step:f.step,by:f.attempt?.by,device:f.attempt?.device,route:f.attempt?.route,
+        observation:untrusted(f.text),impact:untrusted(f.impact??""),change:untrusted(f.change??""),
+        evidence:f.picture?"saved screen, verify the highlighted detail":"text only",ticket:f.ticket?.status,
+        next:"Use review_journey to check the latest evidence before sending or resolving this issue."}));
+    }
+  },
+  {
+    name:"journey_story",title:"Trace a journey across roles, devices and saved checks",scope:"read:job_check",write:false,
+    input:{ids:z.array(journeyId).min(1).max(12),offset:z.number().int().nonnegative().optional()},
+    description:"Owner view. Give one saved journey ID plus any independent alternatives. Follow explicit handovers in both directions. Present branches separately with direct links, blocked steps and missing evidence. Never give visitors history. Use prepare_journey on each endpoint for live readiness. A set of separate passes cannot prove delivery.",
+    run:async(a,c)=>{
+      const call=c.raw??c.api,root=p(c.projectId);
+      const list=await call(root+"/jobs");
+      if(!list.ok)return bad(list.error);
+      const {version,jobs}=list.data;
+      const active=new Map<string,any>(jobs.filter((j:any)=>!j.archived).map((j:any)=>[j.id,j]));
+      const roots=new Set<string>();
+      for(const id of a.ids){
+        let j=active.get(id);
+        if(!j)return bad("Unknown or archived journey. Use find_journeys.");
+        const seen=new Set<string>();
+        while(j.chain?.after){
+          if(seen.has(j.id))return bad("Circular handover. Repair the plan before testing.");
+          seen.add(j.id);
+          j=active.get(j.chain.after);
+          if(!j)return bad("A handover depends on a missing or archived journey. Repair the plan first.");
+        }
+        roots.add(j.id);
+      }
+      const children=new Map<string,string[]>();
+      for(const j of active.values()){
+        const from=j.chain?.after;
+        if(from)children.set(from,[...(children.get(from)??[]),j.id]);
+      }
+      const order=[...roots];
+      for(const id of order)order.push(...children.get(id)??[]);
+      const offset=a.offset??0,legs=[];
+      for(const id of order.slice(offset,offset+12)){
+        const job=active.get(id),r=await call(root+"/jobs/journeys/"+enc(id));
+        if(!r.ok)return bad(r.error);
+        const j=r.data;
+        if(j.key!==id)return bad("Journey mismatch.");
+        const check=j.checks[0],current=check?.list_version===version;
+        const findings=new Map<string,any>();
+        for(const l of j.links)if(l.kind==="finding"&&l.status==="open"&&/^fp_[a-f0-9]{8}$/.test(l.ref))findings.set(l.ref,l);
+        const link=appUrl()+"/p/"+enc(c.projectId)+"/journeys/"+enc(id);
+        const routes=check?.routes??[];
+        legs.push({id,link,role:untrusted(job.role),goal:untrusted(job.goal),after:job.chain?.after,
+          transfer:job.chain?.what?untrusted(job.chain.what):undefined,next:children.get(id)??[],
+          evidence:!check?"not checked":current?"current catalog":"historical only",
+          missingDevices:job.devices.filter((device:string)=>!current||!routes.some((v:any)=>v.device===device)),
+          latest:check&&{at:check.checked_at,version:check.list_version,source:check.source,ref:check.source_ref,
+            routes:routes.map((v:any)=>({device:v.device,by:v.by??"unknown",route:v.route,outcome:v.verdict}))},
+          open:findings.size,issues:[...findings.values()].slice(0,5).map(l=>({key:l.ref,summary:untrusted((l.text??"").slice(0,300)),
+            recurring:l.first_check&&l.last_check?l.first_check!==l.last_check:undefined,ticket:l.ticket?.status,
+            episode:/^ji_[a-f0-9]{24}$/.test(l.last_check)?link+"?episode="+enc(l.ref)+"&check="+enc(l.last_check):undefined}))});
+      }
+      const again=await call(root+"/jobs");
+      if(!again.ok)return bad(again.error);
+      if(again.data.version!==version)return bad("Catalog changed during review. Refresh the story.");
+      return ok(json({version,roots:[...roots],endpoints:order.filter(id=>!children.has(id)),total:order.length,
+        legs,nextOffset:offset+12<order.length?offset+12:null,
+        handovers:"Planned only. Verify receipt of the same test item by the next role before reporting an end-to-end pass."}));
+    }
+  },
+
   {
     name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"run:tests",write:false,
     input:{id:journeyId,site:z.string().url(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
@@ -605,7 +722,7 @@ const work: FlowTool[] = [
   {
     name:"review_journey",title:"Explain the latest saved check and compare equivalent attempts",scope:"read:job_check",write:false,
     input:{id:journeyId,offset:z.number().int().nonnegative().optional()},
-    description:"After saving, give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion after an explicit request.",
+    description:"After saving, give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
     run:async(a,c)=>{
       const call=c.raw??c.api;
       const r=await call(p(c.projectId)+"/jobs/journeys/"+enc(a.id));
@@ -621,7 +738,19 @@ const work: FlowTool[] = [
         return {by:v.by??"unknown",device:v.device,route:v.route,outcome:v.verdict,why:untrusted(v.why??""),
           previous:before?{at:earlier.checked_at,outcome:before.verdict}:null};
       });
-      const summary={link,at:latest.checked_at,check:latest.source_ref,role:j.role,version:latest.list_version,routes};
+      // Compare observations across visitor types only within the same definition.
+      // This is context, never a baseline for deciding that a fix held.
+      const contrasts=routes.map((v:any)=>{
+        if(!latest.list_version||!v.device||!v.route||!v.by||v.by==="unknown")return [];
+        const seen=new Set<string>();
+        return j.checks.flatMap((x:any)=>x.list_version!==latest.list_version?[]:x.routes.flatMap((u:any)=>{
+          if(!["participant","session","agent","simulation"].includes(u.by)||u.by===v.by||
+            u.device!==v.device||u.route!==v.route||seen.has(u.by))return [];
+          seen.add(u.by);
+          return [{by:u.by,at:x.checked_at,outcome:u.verdict,check:x.source_ref}];
+        }));
+      });
+      const summary={link,at:latest.checked_at,check:latest.source_ref,role:j.role,version:latest.list_version,routes:routes.map((v:any,i:number)=>({...v,otherVisitors:contrasts[i]}))};
       if(latest.source!=="plugin")return ok(json(summary));
       const imp=await call(p(c.projectId)+"/job-imports/"+enc(latest.source_ref));
       if(!imp.ok)return bad(imp.error);
@@ -630,41 +759,13 @@ const work: FlowTool[] = [
       const issues=imp.data.findings.filter((f:any)=>f.job_id===a.id&&f.status==="open"&&
         j.links.some((l:any)=>l.kind==="finding"&&l.status==="open"&&l.ref===f.key&&l.last_check===latest.source_ref));
       return ok(json({...summary,total:issues.length,nextOffset:offset+5<issues.length?offset+5:null,
-        issues:issues.slice(offset,offset+5).map((f:any)=>({key:f.key,step:f.step,observation:untrusted(f.text),change:untrusted(f.change??""),
+        issues:issues.slice(offset,offset+5).map((f:any)=>({key:f.key,step:f.step,by:f.attempt?.by,device:f.attempt?.device,route:f.attempt?.route,observation:untrusted(f.text),change:untrusted(f.change??""),
           evidence:f.picture?"saved screen":"text only",ticket:f.ticket?.status,
           explanation:link+"?episode="+enc(f.key)+"&check="+enc(latest.source_ref)}))}));
     }
   },
-  {
-    name:"journey_notion",title:"Review or send journey issues to Notion",scope:"write:tickets",write:true,
-    description:"Preview up to five current issues for one journey. Omit approve first. Review masked content, then only on explicit owner request pass the returned key/hash pairs as approve. Queued is not delivered. Run review_journey to check delivery. Do not retry unconfirmed submissions blindly.",
-    input:{id:journeyId,keys:z.array(z.string().regex(/^fp_[a-f0-9]{8}$/)).min(1).max(5),approve:z.array(z.object({key:z.string(),hash:z.string().regex(/^[a-f0-9]{64}$/)}).strict()).min(1).max(5).optional()},
-    run:async(a,c)=>{
-      const call=c.raw??c.api;
-      const r=await call(p(c.projectId)+"/jobs/journeys/"+enc(a.id));
-      if(!r.ok)return bad(r.error);
-      const keys=[...new Set<string>(a.keys)],j=r.data,preview=[],results=[];
-      const path=(key:string)=>p(c.projectId)+"/job-check/findings/"+enc(key)+"/ticket";
-      if(j.key!==a.id || !j.checks[0] || keys.some(k=>!j.links.some((l:any)=>l.kind==="finding"&&l.ref===k&&l.status==="open"&&l.last_check===j.checks[0].source_ref)))
-        return bad("Refresh the journey. Only current open issues can be sent.");
-      for(const key of keys){
-        const q=await call(path(key)+"/preview?to=notion");
-        if(!q.ok)return bad(q.error);
-        if(q.data.key!==key||q.data.to!=="notion")return bad("Preview mismatch.");
-        if(q.data.existing){results.push({key,status:q.data.existing.status,url:q.data.existing.url});continue;}
-        if(a.approve&&!a.approve.some((x:any)=>x.key===key&&x.hash===q.data.hash))return bad("Preview changed. Nothing sent. Review again.");
-        preview.push({key,hash:q.data.hash,content:untrusted(JSON.stringify(q.data.rendered))});
-      }
-      if(!a.approve)return ok(json({preview,existing:results}));
-      for(const {key,hash} of preview){
-        const post=await call(path(key),"POST",{target:"notion",hash});
-        if(!post.ok)return bad(json({results,unconfirmed:key,error:post.error,stopped:true}));
-        const t=post.data.ticket;
-        results.push({key,status:t.state??t.status,url:t.url});
-      }
-      return ok(json({results}));
-    }
-  },
+  journeyTicketTool("notion"),
+  journeyTicketTool("github"),
   {
     name:"journey_readiness",title:"Check what can run",scope:"run:tests",write:false,
     input:{version:z.number().int().positive(),site:z.string().url(),id:journeyId.optional(),offset:z.number().int().nonnegative().optional(),

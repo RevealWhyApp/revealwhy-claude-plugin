@@ -4407,7 +4407,7 @@ async function recordWalk(attached) {
   if (!wantsRecording || walkRecording || recordingEnded) return;
   try {
     const { beginWalk } = await import('./walk-recording.mjs');
-    walkRecording = await beginWalk({context,page,origin:START.origin,out:OUT,attached,
+    walkRecording = await beginWalk({context,page,origin:START.origin,out:OUT,attached,rewind:env.JC_REWIND === '1',
       values: () => [...FORMS, ...SESSION.bearers, TOKEN]});
   } catch { /* a missing recorder must not change the result of the check */ }
 }
