@@ -782,6 +782,56 @@ const work: FlowTool[] = [
   },
 
   {
+    name:"ensure_journey_testers",title:"Prepare the test logins for a saved journey",scope:"write:accounts",write:true,
+    input:{id:journeyId,site:z.string().url(),version:z.number().int().positive(),
+      roles:z.array(z.object({role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),kind_id:KIND_ID.optional()}).strict()).min(1).max(12)},
+    description:"Prepare missing logins for the exact saved journey and its handovers. Use only roles that need sign-in. Reuses existing accounts, defines missing roles when allowed and makes managed mailboxes. Never use for guest links. Registration, role assignment and a successful login on the website are separate evidence.",
+    run:async(a,c)=>{
+      if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
+      const call=c.raw??c.api, base=p(c.projectId);
+      const read=()=>call(base+"/jobs/readiness","POST",{id:a.id,site:a.site,version:a.version});
+      const before=await read();
+      if(!before.ok)return bad(before.error);
+      const plan=before.data?.rolePlan;
+      if(before.data?.version!==a.version||before.data?.site!==a.site||!before.data?.walks?.some((w:any)=>w.id===a.id))
+        return bad("Refresh the journey and verify the site.");
+      if(!plan?.canCreate||!ENV_ID.safeParse(plan.environmentId).success)
+        return bad(json({started:false,environment:before.data.environment,next:plan?"Enable test account setup on the existing connection.":"Check the website approval and account environment."}));
+      const ids=new Set<string>();
+      for(const {role} of a.roles){
+        if(ids.has(role)||!plan.roles.some((r:any)=>r.role===role))return bad("Include each required role once and only from this journey.");
+        ids.add(role);
+      }
+      const profiles=await call(base+"/profiles");
+      if(!profiles.ok)return bad(profiles.error);
+      const kinds=new Map<string,boolean>(profiles.data.kinds.map((k:any)=>[k.kindId,k.signsIn]));
+      const results=[];
+      for(const {role,kind_id} of a.roles){
+        const current=plan.roles.find((r:any)=>r.role===role);
+        if(current.state!=="needs_test_account"){results.push({role,state:current.state,created:false});continue}
+        const kind=kind_id??role;
+        if(!KIND_ID.safeParse(kind).success || kinds.get(kind)===false || (!kinds.has(kind)&&(kind_id||!plan.canDefineRoles))){
+          results.push({role,state:"select_sign_in_kind",created:false});continue;
+        }
+        const label=role.replace(/[-_]/g," ");
+        if(!kinds.has(kind)){
+          const add=await call(base+"/kinds-of-user","POST",{kind_id:kind,name:label,signs_in:true});
+          if(!add.ok){results.push({role,state:"kind_not_created",reason:add.error});continue}
+          kinds.set(kind,true);
+        }
+        const made=await call(base+"/inbox/addresses","POST",{label,environment_id:plan.environmentId,
+          make_account:{kind_id:kind,role,sign_in_url:a.site}});
+        results.push(made.ok?{role,state:"registration_unverified",created:true}:{role,state:"creation_unconfirmed",reason:made.error});
+      }
+      const after=await read();
+      const verified=after.ok && after.data?.version===a.version && after.data?.site===a.site &&
+        after.data?.rolePlan?.environmentId===plan.environmentId;
+      return ok(json({started:false,results:results.map(r=>({...r,observed:verified?
+        after.data.rolePlan.roles.find((x:any)=>x.role===r.role)?.state??"unknown":"unknown"})),
+        next:"Register new identities through the product or accept their invitations. Confirm each role on screen. Never replace a failed or uncertain account automatically."}));
+    }
+  },
+  {
     name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"read:job_check",write:false,
     input:{transfer:transferInput,id:journeyId,site:z.string().url(),fixtureRef:z.string().min(1).max(256).optional().describe("Exact reference from list_test_things for this journey and environment. Verify the starting state on screen."),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
     description:"Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
@@ -797,8 +847,8 @@ const work: FlowTool[] = [
       if(r.data.site!==a.site||r.data.version!==version)return bad("Site or catalog changed. Refresh the product.");
       const home=appUrl()+"/p/"+enc(c.projectId);
       return ok(json({version,site:a.site,canRun:r.data.canRun,started:false,policy:c.policy??"automatic",
-        incoming:r.data.incoming,capabilities:r.data.capabilities,coordination:nextSteps(r.data.walks),plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
-        walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
+        incoming:r.data.incoming,scope:r.data.scope,guidance:r.data.guidance,rolePlan:r.data.rolePlan,capabilities:r.data.capabilities,coordination:nextSteps(r.data.walks),plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
+        walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,accounts:w.accounts,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
         nextOffset:r.data.nextOffset}));
     }
   },

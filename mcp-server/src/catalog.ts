@@ -914,7 +914,7 @@ export const TOOLS: ToolDef[] = [
     input: {
       test_staging: z.boolean().optional().describe("For owner-requested end-to-end testing on a verified staging site, set true with site. One approval covers journeys, evidence, test roles, accounts and protected staging actions. Reuse the same connection."),
       product_hint: z.string().uuid().optional().describe("Pass the exact project UUID from a known RevealWhy product link when connecting. A suggestion only. The owner chooses and approves the product."),
-      manage_journeys: z.boolean().optional().describe("Single approval for managing the catalog, running checks and saving evidence. No visitor recording, accounts or external tickets."),
+      manage_journeys: z.boolean().optional().describe("Single approval for roles, test accounts, site setup, schedules, the journey catalog, checks and evidence. No visitor recording, accounts or external tickets."),
       change_access: z.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: z.string().url().refine(value => {
         if (!URL.canParse(value)) return false; const u = new URL(value);
