@@ -23467,6 +23467,26 @@ var jobView = (j) => ({
   source: j?.source
 });
 var walkDevice = external_exports.enum(["computer", "phone", "tablet"]);
+function pathHistory(checks, version2, devices) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const check2 of checks) {
+    if (!version2 || check2.list_version !== version2) continue;
+    for (const { device, route, by = "unknown", verdict } of check2.routes) {
+      if (!devices.includes(device)) continue;
+      const key = JSON.stringify([device, route, by, check2.source]);
+      const group = groups.get(key) ?? { device, route, by, source: check2.source, observations: /* @__PURE__ */ new Map() };
+      const prev = group.observations.get(check2.source_ref);
+      group.observations.set(check2.source_ref, prev && prev !== verdict ? "could_not_tell" : verdict);
+      groups.set(key, group);
+    }
+  }
+  return Array.from(groups.values(), ({ observations, ...path }) => {
+    const [[ref2, outcome], prior] = Array.from(observations);
+    const comparable = ref2 && path.source && path.route && path.by !== "unknown";
+    const state = !comparable || outcome === "could_not_tell" ? "unverified" : outcome === "done" ? prior?.[0] && prior[1] === "done" ? "two completions" : "repeat needed" : prior?.[0] && prior[1] === "done" ? "regression" : "needs review";
+    return { ...path, ref: ref2, outcome, state, previous: prior && { ref: prior[0], outcome: prior[1] } };
+  });
+}
 var journeyId = external_exports.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 var roleId = external_exports.string().regex(/^[a-z0-9_-]{1,64}$/);
 var short = external_exports.string().trim().min(1).max(120);
@@ -23651,6 +23671,8 @@ var work = [
         for (const l of j.links) if (l.kind === "finding" && l.status === "open" && /^fp_[a-f0-9]{8}$/.test(l.ref)) findings.set(l.ref, l);
         const link = appUrl() + "/p/" + enc2(c.projectId) + "/journeys/" + enc2(id);
         const routes = check2?.routes ?? [];
+        const devices = job.devices ?? ["computer"];
+        const paths = pathHistory(j.checks, version2, devices);
         legs.push({
           id,
           link,
@@ -23660,7 +23682,10 @@ var work = [
           transfer: job.chain?.what ? untrusted(job.chain.what) : void 0,
           next: children.get(id) ?? [],
           evidence: !check2 ? "not checked" : current ? "current catalog" : "historical only",
-          missingDevices: job.devices.filter((device) => !current || !routes.some((v) => v.device === device)),
+          missingDevices: devices.filter((device) => !paths.some((v) => v.device === device)),
+          missingAgentDevices: devices.filter((device) => !paths.some((v) => v.device === device && v.by === "agent")),
+          paths: paths.slice(0, 24),
+          omittedPaths: Math.max(0, paths.length - 24),
           latest: check2 && {
             at: check2.checked_at,
             version: check2.list_version,
@@ -23686,6 +23711,7 @@ var work = [
         roots: [...roots],
         endpoints: order.filter((id) => !children.has(id)),
         total: order.length,
+        comparison: "Visible history for this catalog only. Two completions do not establish independent sessions, a shipped fix or a successful handover. Review omitted paths before concluding.",
         legs,
         nextOffset: offset + 12 < order.length ? offset + 12 : null,
         handovers: "Planned only. Verify receipt of the same test item by the next role before reporting an end-to-end pass."
@@ -24566,7 +24592,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.28.1";
+var VERSION = "2.28.2";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");

@@ -572,6 +572,35 @@ const jobView = (j: any) => ({
 });
 
 const walkDevice = z.enum(["computer","phone","tablet"]);
+// Journey history is newest first. Only compare distinct records in the same
+// catalog, source, visitor, device and route. An omitted route stays visible.
+type PathCheck = {
+  source:string; source_ref:string; list_version:number;
+  routes:Array<{device:string;route:string;by?:string;verdict:string}>;
+};
+function pathHistory(checks:PathCheck[],version:number,devices:string[]){
+  const groups=new Map<string,{device:string;route:string;by:string;source:string;
+    observations:Map<string,string>}>();
+  for(const check of checks){
+    if(!version||check.list_version!==version)continue;
+    for(const {device,route,by="unknown",verdict} of check.routes){
+      if(!devices.includes(device))continue;
+      const key=JSON.stringify([device,route,by,check.source]);
+      const group=groups.get(key)??{device,route,by,source:check.source,observations:new Map<string,string>()};
+      const prev=group.observations.get(check.source_ref);
+      group.observations.set(check.source_ref,prev&&prev!==verdict?"could_not_tell":verdict);
+      groups.set(key,group);
+    }
+  }
+  return Array.from(groups.values(),({observations,...path})=>{
+    const [[ref,outcome],prior]=Array.from(observations);
+    const comparable=ref&&path.source&&path.route&&path.by!=="unknown";
+    const state=!comparable||outcome==="could_not_tell"?"unverified"
+      :outcome==="done"?(prior?.[0]&&prior[1]==="done"?"two completions":"repeat needed")
+      :prior?.[0]&&prior[1]==="done"?"regression":"needs review";
+    return {...path,ref,outcome,state,previous:prior&&{ref:prior[0],outcome:prior[1]}};
+  });
+}
 const journeyId = z.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 const roleId = z.string().regex(/^[a-z0-9_-]{1,64}$/);
 const short = z.string().trim().min(1).max(120);
@@ -728,10 +757,14 @@ const work: FlowTool[] = [
         for(const l of j.links)if(l.kind==="finding"&&l.status==="open"&&/^fp_[a-f0-9]{8}$/.test(l.ref))findings.set(l.ref,l);
         const link=appUrl()+"/p/"+enc(c.projectId)+"/journeys/"+enc(id);
         const routes=check?.routes??[];
+        const devices:string[]=job.devices??["computer"];
+        const paths=pathHistory(j.checks,version,devices);
         legs.push({id,link,role:untrusted(job.role),goal:untrusted(job.goal),after:job.chain?.after,
           transfer:job.chain?.what?untrusted(job.chain.what):undefined,next:children.get(id)??[],
           evidence:!check?"not checked":current?"current catalog":"historical only",
-          missingDevices:job.devices.filter((device:string)=>!current||!routes.some((v:any)=>v.device===device)),
+          missingDevices:devices.filter(device=>!paths.some(v=>v.device===device)),
+          missingAgentDevices:devices.filter(device=>!paths.some(v=>v.device===device&&v.by==="agent")),
+          paths:paths.slice(0,24),omittedPaths:Math.max(0,paths.length-24),
           latest:check&&{at:check.checked_at,version:check.list_version,source:check.source,ref:check.source_ref,
             routes:routes.map((v:any)=>({device:v.device,by:v.by??"unknown",route:v.route,outcome:v.verdict}))},
           open:findings.size,issues:[...findings.values()].slice(0,5).map(l=>({key:l.ref,summary:untrusted((l.text??"").slice(0,300)),
@@ -742,6 +775,7 @@ const work: FlowTool[] = [
       if(!again.ok)return bad(again.error);
       if(again.data.version!==version)return bad("Catalog changed during review. Refresh the story.");
       return ok(json({version,roots:[...roots],endpoints:order.filter(id=>!children.has(id)),total:order.length,
+        comparison:"Visible history for this catalog only. Two completions do not establish independent sessions, a shipped fix or a successful handover. Review omitted paths before concluding.",
         legs,nextOffset:offset+12<order.length?offset+12:null,
         handovers:"Planned only. Verify receipt of the same test item by the next role before reporting an end-to-end pass."}));
     }
