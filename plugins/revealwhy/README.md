@@ -208,28 +208,13 @@ Inside Claude Code:
 /plugin install revealwhy@revealwhy
 ```
 
-Claude Code asks for four settings during install (only the key matters; the rest may stay empty):
+Start a new Claude Code session and ask “Check hotel onboarding on my staging site, including delegation.” Provide the website if Claude cannot identify the product. No installation form or tracking snippet is required to check saved journeys.
 
-- **API key**: for the problems your tests find (`list_test_issues`, `get_test_issue` and the rest of the test flow),
-  make a key for a coding agent in RevealWhy under your product → **Settings → Coding agents**; tick what else it may
-  do (set up the product, say a fix is shipped, send to GitHub or Notion). A key from **Keys**
-  (`https://my.revealwhy.com/p/<product id>/keys`, scopes `read:analytics` and `read:findings`) reads recorded real
-  visits only: the test results answer it 403. Claude Code stores the key in its secure credential store.
-- **Project ID** (optional): the default project for every tool.
-- **API address** and **app address** (optional): leave both empty. They point at RevealWhy
-  (`https://beta.revealwhy.com` for the API, `https://my.revealwhy.com` for the app, where a problem's page, pictures
-  and replay open). Set them only for another RevealWhy server.
+Claude checks the current connection first. If needed, open the sign-in link, match the code and approve the named product. RevealWhy saves the connection for later sessions. You can revoke it in product settings. Do not paste passwords or API keys into chat.
 
-**No RevealWhy account yet?** Leave both settings empty and ask Claude to *"start RevealWhy free"*. It calls
-`start_free` and gives you a link and a short code. Sign up or sign in, check that the code matches, and approve.
-Claude then connects with a read-only key to your one free project (no card) and keeps it for the next session in
-`~/.config/revealwhy/credentials.json` (readable only by you). A key you configure always takes precedence.
+For a new account ask “Start RevealWhy free”. Visitor analytics require a separate recorder installation. Node.js 18 or later is required.
 
-Then ask *"Is RevealWhy working on my site?"* To change the settings later, run
-`/plugin configure revealwhy@revealwhy`.
-
-You need Node.js 18 or later; the MCP server ships inside the plugin, so nothing else is installed. You also need a
-RevealWhy project with the tracking snippet installed. Get one at [revealwhy.com](https://revealwhy.com).
+If you previously configured a manual key through the plugin settings, use browser sign-in once or configure the standalone MCP server below. Existing RevealWhy browser grants stored on this device are reusable.
 
 **Without the plugin** (MCP server only, any MCP client): clone this repo and point your client at the
 bundled server:
