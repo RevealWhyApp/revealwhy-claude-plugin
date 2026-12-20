@@ -2289,6 +2289,17 @@ function judge(args) {
   }
   return r;
 }
+// Protected non-isolated sessions may invite a known test recipient, never
+// change memberships, address a list by ID, or pass arbitrary message content.
+let testInvitations = 0;
+export function isTestInvitation(u, method, body, ctype, headers) {
+  if(!hosted || !ACT.has(u.origin) || method!=='POST' || u.search || u.hash ||
+     !/^\/(?:api\/)?(?:v\d+\/)?(?:invite|invitations|send-invitation|send-request)$/.test(u.pathname) ||
+     !/^application\/json(?:;\s*charset=utf-8)?$/i.test(ctype) ||
+     Object.keys(headers).some(h=>/override|rewrite|original-url|amz-target/i.test(h)))return false;
+  const match=/^\s*\{\s*"(?:email|recipient|to|recipientEmail)"\s*:\s*"([a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+)"\s*\}\s*$/.exec(String(body));
+  return !!match && TEST_LIST.has(norm(match[1]));
+}
 function judgeInner({ url, method, body, top, target = '', event = false, forceLook = false, ctype = '', headers = {} }) {
   let u;
   try {
@@ -2500,6 +2511,8 @@ function judgeInner({ url, method, body, top, target = '', event = false, forceL
     if (!who.length && !MONEY.test(words(u.pathname) + ' ' + keyWords) && !DESTROY.test(words(u.pathname) + ' ' + keyWords) && !ACCOUNT_CHANGE.test(words(u.pathname))) return null;
   }
   if (!acting) return 'look only: nothing is saved or sent';
+  if (!event && !carries && SESSION.active && SESSION.state==='ours' && !SESSION.inSignIn &&
+      isTestInvitation(u,method,body,ctype,headers)) return null;
   // the account scope: in our own account (or a customer's declared isolated), the per-record firewall below gives way
   const scope = suPass ? null : scopeKind();
   if (scope) {
@@ -3879,6 +3892,10 @@ async function guardedRoute(route) {
       else refuse(method, url, notOurs, true);
       return route.abort('blockedbyclient');
     }
+  }
+  if (write && isTestInvitation(new URL(url),realMethod,body,judgeArgs.ctype,hdr) && ++testInvitations>3) {
+    refuse(method,url,'Test invitation limit reached',true);
+    return route.abort('blockedbyclient');
   }
   const scopedPost = write && !SU && ACT.has(new URL(url).origin) ? scopeKind() : null;
   // the run's create cap: one place per request (two identical posts take two), reserved now that every check passed

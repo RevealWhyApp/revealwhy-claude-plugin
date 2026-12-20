@@ -5,6 +5,7 @@ description: "Run all saved journeys for a connected RevealWhy product (includin
 
 # Job check
 ## Run, explain, send and verify
+- Do not ask for host parameters, role IDs, mailbox addresses or another key if the browser lacks a capability. Resolve the product, roles and links from the saved plan. For a test message use the recipient action with just the field label when there is one receiver. Choose among multiple receivers only from the linked roles. Never copy a contact from the page. Report submission, receipt and completion separately. A redirected QA email is not delivery to the intended visitor.
 
 - A single owner request can cover the whole chain. Find the saved goals and call journey_story with one ID per alternative. Draw one line per branch with linked roles and arrows. Show the first broken handover, what was observed and what remains unknown. Never infer a missing edge. Keep history in the coordinator only.
 - Follow nextOffset until done. Prepare each endpoint and include login, write and delivery when required. For delegation check who received which test item and whether previous answers survived. Check that the original sender sees the same final state. A preview or redirected message alone cannot prove receipt. Never substitute an operator for a hotel contact.

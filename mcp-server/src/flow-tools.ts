@@ -702,7 +702,7 @@ const work: FlowTool[] = [
   {
     name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"run:tests",write:false,
     input:{id:journeyId,site:z.string().url(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
-    description:"Start a fresh run or retest. Reads the current version and dependencies. For invitations include login, write and delivery. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
+    description:"Start a fresh run or retest. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run:async(a,c)=>{
       const call=c.raw??c.api;
       const list=await call(p(c.projectId)+"/jobs");
@@ -715,7 +715,7 @@ const work: FlowTool[] = [
       if(r.data.site!==a.site||r.data.version!==version)return bad("Site or catalog changed. Refresh the product.");
       const home=appUrl()+"/p/"+enc(c.projectId);
       return ok(json({version,site:a.site,started:false,plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
-        walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,device:w.device,after:w.after,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
+        walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
         nextOffset:r.data.nextOffset}));
     }
   },
@@ -819,10 +819,10 @@ const work: FlowTool[] = [
         z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
         z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"])}).strict(),
-        z.object({action:z.literal("recipient"),label:short,role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/)}).strict(),
+        z.object({action:z.literal("recipient"),label:short,role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional()}).strict(),
         z.object({action:z.literal("type"),label:short,text:z.string().max(400)}).strict()
       ])},
-    description:"Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with a test role and visible field label. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description:"Protected browser. Default read only. For approved staging changes set requiresSiteWrite=true on every step including stop. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
       if(a.inspectOnly && (a.requiresSiteWrite||a.requiresDelivery))return bad("Choose inspection or execution for this session.");
       if(a.step.action==="start" && !a.inspectOnly){
