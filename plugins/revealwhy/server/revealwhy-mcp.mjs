@@ -23187,6 +23187,7 @@ var stagingBrowser = {
   canSend: null,
   guidance: "Use the current journey readiness check for capabilities. Only observed receipt proves delivery."
 };
+var transferInput = external_exports.string().regex(/^RW-[a-f0-9]{20}\.\d{13}\.[a-f0-9]{24}\.[a-f0-9]{64}$/).optional().describe("Opaque transfer returned when closing the preceding walk. Coordinator only.");
 var modes = /* @__PURE__ */ new Map();
 function remember(key, mode, now) {
   for (const [id, m] of modes) if (m.until <= now) modes.delete(id);
@@ -23392,7 +23393,7 @@ var work = [
     title: "Prepare a fresh journey or recheck",
     scope: "read:job_check",
     write: false,
-    input: { id: journeyId, site: external_exports.string().url(), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
+    input: { transfer: transferInput, id: journeyId, site: external_exports.string().url(), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
     description: "Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run: async (a, c) => {
       const call = c.raw ?? c.api;
@@ -23411,6 +23412,7 @@ var work = [
         canRun: r.data.canRun,
         started: false,
         policy: c.policy ?? "automatic",
+        incoming: r.data.incoming,
         capabilities: r.data.capabilities,
         coordination: nextSteps(r.data.walks),
         plan: home + "/journeys/" + enc2(a.id),
@@ -23555,6 +23557,8 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
+      transfer: transferInput,
+      handTo: journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),
       complete: external_exports.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),
       inspectOnly: external_exports.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),
       requiresDelivery: external_exports.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),
@@ -23579,6 +23583,9 @@ var work = [
       const binding = JSON.stringify([c.connection, c.projectId, a.id, a.version, a.device, a.site, !!a.publicOnly]);
       const old = !start && a.session ? modes.get(a.session) : void 0;
       const stats = c.activity?.(a.id);
+      if (a.transfer && (!start || !a.complete)) return bad("Pass the transfer only at the start of the complete receiving walk.");
+      if (a.handTo && !stop) return bad("Only hand over when stopping the sender.");
+      let incoming;
       if (old && old.binding !== binding) return bad("This browser belongs to another walk. Use the original walk details.");
       if (!start && !old && !stop && c.policy === "inspect_only") return bad("Start an inspection in this session first.");
       if (a.complete && (!start || a.inspectOnly || a.publicOnly)) return bad("Complete mode requires a signed-in test start.");
@@ -23594,6 +23601,7 @@ var work = [
       if (!stop && c.policy === "inspect_only" && (a.complete || delivery || staging || a.step.action === "recipient")) return policyStop(c.policy);
       if (a.step.action === "start" && !a.inspectOnly) {
         const plan = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/readiness", "POST", {
+          ...a.transfer ? { transfer: a.transfer } : {},
           id: a.id,
           site: a.site,
           version: a.version,
@@ -23604,9 +23612,13 @@ var work = [
         const row = plan.data?.walks?.find((w) => w.id === a.id && w.device === a.device);
         if (!row || plan.data.site !== a.site || plan.data.version !== a.version)
           return bad("Refresh the journey list and check the exact product and device.");
+        incoming = plan.data.incoming;
+        if (a.transfer && (!incoming || incoming.to !== a.id || !["received", "verify_record"].includes(incoming.status))) {
+          return bad(json({ started: false, reason: incoming?.status ?? "unconfirmed_handover", next: "Do not resend. Check the original transfer again or report missing delivery." }));
+        }
         const blocks = row.blocks ?? [];
         delivery = delivery || !!(a.complete && row.required?.includes("delivery"));
-        staging = staging || !!(a.complete && row.required?.includes("write"));
+        staging = staging || !!a.transfer || !!(a.complete && row.required?.includes("write"));
         if (row.state !== "ready_to_start") {
           if (a.complete && blocks.length && blocks.every((b) => b === "read_only" || b === "staging_access") && c.requestAccess) {
             if (c.policy === "no_access_requests") return policyStop(c.policy);
@@ -23620,7 +23632,7 @@ var work = [
       }
       const session = a.step.action === "start" ? randomUUID2() : a.session;
       if (!session) return bad("Start a fresh walk first.");
-      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...staging ? { staging: true } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
+      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...staging ? { staging: true } : {}, ...a.transfer ? { transfer: a.transfer } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true });
       if (!r.ok) {
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc2(c.projectId) + "/setup/accounts). Do not request another plugin key.");
@@ -23630,15 +23642,34 @@ var work = [
       if (r.data.stopped) {
         if (old) stats?.record("stop", session);
         modes.delete(session);
+        if (a.handTo) {
+          const edge = old?.outgoing?.edges.find((e) => e.to === a.handTo);
+          if (!old?.clicked || !edge || !old.staging) return bad("Walk closed. No matching sender action and next role. No handover issued.");
+          return ok(json({
+            stopped: true,
+            from: a.id,
+            to: edge.to,
+            role: edge.role,
+            transfer: edge.token,
+            next: "Pass transfer to prepare_journey and walk_journey for this next ID. This is a sender observation, not proof of receipt."
+          }));
+        }
         return ok("Walk closed.");
       }
       const image = r.data.image;
       if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") || image.length > 8e6) return bad("Missing screen. Stop this walk with session " + session);
       if (start) {
-        remember(session, { binding, staging, delivery, until: c.now() + 36e5 }, c.now());
+        remember(session, { binding, staging, delivery, outgoing: r.data.outgoing, until: c.now() + 36e5 }, c.now());
         stats?.record("start", session);
       }
-      return { text: json({ hostedBrowser: r.data.mode === "staging" ? { ...stagingBrowser, guidance: "Approved staging session. Use only role-bound recipients. Verify receipt separately." } : hostedBrowser, session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
+      if (old && a.step.action === "click") old.clicked = true;
+      const outgoing = r.data.outgoing;
+      const handover = outgoing ? {
+        reference: outgoing.reference,
+        nextRoles: outgoing.edges.map(({ to, role, gives }) => ({ to, role, gives })),
+        instruction: "Keep this unique test reference on the same test item. Include it in test messages where supported. On observed submission stop with handTo. Never change real records."
+      } : void 0;
+      return { text: json({ handover, incoming, hostedBrowser: r.data.mode === "staging" ? { ...stagingBrowser, guidance: "Approved staging session. Use only role-bound recipients. Verify receipt separately." } : hostedBrowser, session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
     }
   },
   {
@@ -24125,7 +24156,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.25.0";
+var VERSION = "2.26.0";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");

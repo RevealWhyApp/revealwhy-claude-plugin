@@ -584,7 +584,9 @@ const stagingBrowser={
   mode:"staging", stagingApproved:true, canChangeSite:null, canSend:null,
   guidance:"Use the current journey readiness check for capabilities. Only observed receipt proves delivery."
 };
-type WalkMode={binding:string,staging:boolean,delivery:boolean,until:number};
+const transferInput=z.string().regex(/^RW-[a-f0-9]{20}\.\d{13}\.[a-f0-9]{24}\.[a-f0-9]{64}$/).optional().describe("Opaque transfer returned when closing the preceding walk. Coordinator only.");
+type Transfer={reference:string;edges:Array<{to:string;role:string;gives:string;token:string}>};
+type WalkMode={outgoing?:Transfer;clicked?:boolean;binding:string;staging:boolean,delivery:boolean,until:number};
 const modes=new Map<string,WalkMode>();
 function remember(key:string,mode:WalkMode,now:number){
   for(const [id,m] of modes)if(m.until<=now)modes.delete(id);
@@ -739,7 +741,7 @@ const work: FlowTool[] = [
 
   {
     name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"read:job_check",write:false,
-    input:{id:journeyId,site:z.string().url(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
+    input:{transfer:transferInput,id:journeyId,site:z.string().url(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
     description:"Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run:async(a,c)=>{
       const call=c.raw??c.api;
@@ -753,7 +755,7 @@ const work: FlowTool[] = [
       if(r.data.site!==a.site||r.data.version!==version)return bad("Site or catalog changed. Refresh the product.");
       const home=appUrl()+"/p/"+enc(c.projectId);
       return ok(json({version,site:a.site,canRun:r.data.canRun,started:false,policy:c.policy??"automatic",
-        capabilities:r.data.capabilities,coordination:nextSteps(r.data.walks),plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
+        incoming:r.data.incoming,capabilities:r.data.capabilities,coordination:nextSteps(r.data.walks),plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
         walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
         nextOffset:r.data.nextOffset}));
     }
@@ -853,7 +855,7 @@ const work: FlowTool[] = [
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
-    input:{complete:z.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+    input:{transfer:transferInput,handTo:journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),complete:z.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
         z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
@@ -867,6 +869,9 @@ const work: FlowTool[] = [
       const binding=JSON.stringify([c.connection,c.projectId,a.id,a.version,a.device,a.site,!!a.publicOnly]);
       const old=!start&&a.session?modes.get(a.session):undefined;
       const stats=c.activity?.(a.id);
+      if(a.transfer&&(!start||!a.complete))return bad("Pass the transfer only at the start of the complete receiving walk.");
+      if(a.handTo&&!stop)return bad("Only hand over when stopping the sender.");
+      let incoming:any;
       if(old && old.binding!==binding)return bad("This browser belongs to another walk. Use the original walk details.");
       if(!start&&!old&&!stop&&c.policy==="inspect_only")return bad("Start an inspection in this session first.");
       if(a.complete && (!start||a.inspectOnly||a.publicOnly))return bad("Complete mode requires a signed-in test start.");
@@ -882,16 +887,20 @@ const work: FlowTool[] = [
       if(!stop && c.policy==="inspect_only" && (a.complete||delivery||staging||a.step.action==="recipient"))return policyStop(c.policy);
       if(a.step.action==="start" && !a.inspectOnly){
         const plan=await (c.raw??c.api)(p(c.projectId)+"/jobs/readiness","POST",{
-          id:a.id,site:a.site,version:a.version,publicOnly:a.publicOnly===true,
+          ...(a.transfer?{transfer:a.transfer}:{}),id:a.id,site:a.site,version:a.version,publicOnly:a.publicOnly===true,
           needs:a.requiresDelivery?["delivery"]:a.requiresSiteWrite?["write"]:[]
         });
         if(!plan.ok)return bad(plan.error);
         const row=plan.data?.walks?.find((w:any)=>w.id===a.id&&w.device===a.device);
         if(!row||plan.data.site!==a.site||plan.data.version!==a.version)
           return bad("Refresh the journey list and check the exact product and device.");
+        incoming=plan.data.incoming;
+        if(a.transfer&&(!incoming||incoming.to!==a.id||!["received","verify_record"].includes(incoming.status))){
+          return bad(json({started:false,reason:incoming?.status??"unconfirmed_handover",next:"Do not resend. Check the original transfer again or report missing delivery."}));
+        }
         const blocks:string[]=row.blocks??[];
         delivery=delivery||!!(a.complete&&row.required?.includes("delivery"));
-        staging=staging||!!(a.complete&&row.required?.includes("write"));
+        staging=staging||!!a.transfer||!!(a.complete&&row.required?.includes("write"));
         if(row.state!=="ready_to_start"){
           if(a.complete&&blocks.length&&blocks.every(b=>b==="read_only"||b==="staging_access")&&c.requestAccess){
             if(c.policy==="no_access_requests")return policyStop(c.policy);
@@ -905,7 +914,7 @@ const work: FlowTool[] = [
       }
       const session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
-      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...(staging?{staging:true}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...(staging?{staging:true}:{}),...(a.transfer?{transfer:a.transfer}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true});
       if (!r.ok) {
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc(c.projectId) + "/setup/accounts). Do not request another plugin key.");
@@ -915,15 +924,25 @@ const work: FlowTool[] = [
       if(r.data.stopped){
         if(old)stats?.record("stop",session);
         modes.delete(session);
+        if(a.handTo){
+          const edge=old?.outgoing?.edges.find(e=>e.to===a.handTo);
+          if(!old?.clicked||!edge||!old.staging)return bad("Walk closed. No matching sender action and next role. No handover issued.");
+          return ok(json({stopped:true,from:a.id,to:edge.to,role:edge.role,transfer:edge.token,
+            next:"Pass transfer to prepare_journey and walk_journey for this next ID. This is a sender observation, not proof of receipt."}));
+        }
         return ok("Walk closed.");
       }
       const image=r.data.image;
       if(typeof image!=="string"||!image.startsWith("iVBORw0KGgo")||image.length>8000000)return bad("Missing screen. Stop this walk with session " + session);
       if(start){
-        remember(session,{binding,staging,delivery,until:c.now()+3600000},c.now());
+        remember(session,{binding,staging,delivery,outgoing:r.data.outgoing,until:c.now()+3600000},c.now());
         stats?.record("start",session);
       }
-      return {text:json({hostedBrowser:r.data.mode==="staging"?{...stagingBrowser,guidance:"Approved staging session. Use only role-bound recipients. Verify receipt separately."}:hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
+      if(old&&a.step.action==="click")old.clicked=true;
+      const outgoing:Transfer|undefined=r.data.outgoing;
+      const handover=outgoing?{reference:outgoing.reference,nextRoles:outgoing.edges.map(({to,role,gives})=>({to,role,gives})),
+        instruction:"Keep this unique test reference on the same test item. Include it in test messages where supported. On observed submission stop with handTo. Never change real records."}:undefined;
+      return {text:json({handover,incoming,hostedBrowser:r.data.mode==="staging"?{...stagingBrowser,guidance:"Approved staging session. Use only role-bound recipients. Verify receipt separately."}:hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
     }
   },
   {
