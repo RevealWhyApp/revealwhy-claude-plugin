@@ -25,7 +25,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.28.2";
+export const VERSION = "2.28.3";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -404,7 +404,7 @@ async function presentApproval(p: Pending): Promise<ToolResult> {
   if (url.origin !== "https://my.revealwhy.com" || url.pathname !== "/app/start" ||
       url.username || url.password || url.hash || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(p.userCode) ||
       url.searchParams.get("code") !== p.userCode || url.searchParams.getAll("code").length !== 1 ||
-      [...url.searchParams.keys()].some(k => k !== "site" && k !== "code") || env("OPEN_BROWSER") === "0") return fallback();
+      [...url.searchParams.keys()].some(k => k !== "site" && k !== "code" && k !== "product") || env("OPEN_BROWSER") === "0") return fallback();
   if (server.server.getClientCapabilities()?.elicitation?.url) {
     try {
       const result = await server.server.elicitInput({
@@ -453,14 +453,16 @@ function currentAccess(requested: string[] = []) {
 }
 
 let connecting:{target:string,answer:Promise<ToolResult>}|undefined;
-async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string, changeAccess = false, staging = false): Promise<ToolResult> {
-  const target=JSON.stringify([mode,DEFAULT_PROJECT_ID,site,changeAccess,staging,[...scopes].sort()]);
+async function startFree(mode: Mode = "free", scopes: string[] = [], site?: string, changeAccess = false, staging = false, hint?: string): Promise<ToolResult> {
+  const target=JSON.stringify([mode,DEFAULT_PROJECT_ID,hint,site,changeAccess,staging,[...scopes].sort()]);
   if(connecting)return target===connecting.target?connecting.answer:text("An approval is already being prepared. Check sign_in_status first.",true);
-  const answer=beginConnection(mode,scopes,site,changeAccess,staging);
+  const answer=beginConnection(mode,scopes,site,changeAccess,staging,hint);
   connecting={target,answer};
   try{return await answer}finally{connecting=undefined}
 }
-async function beginConnection(mode: Mode, scopes: string[], site: string|undefined, changeAccess: boolean, staging: boolean): Promise<ToolResult> {
+async function beginConnection(mode: Mode, scopes: string[], site: string|undefined, changeAccess: boolean, staging: boolean, hint?: string): Promise<ToolResult> {
+  if(hint && API_KEY && DEFAULT_PROJECT_ID && DEFAULT_PROJECT_ID!==hint)
+    return text("This connection belongs to another product. Keep it and use a separate profile for the requested product.", true);
   if (staging) {
     if (!site || !URL.canParse(site) || new URL(site).protocol !== "https:") return text("Specify the verified HTTPS staging site.",true);
     site = new URL(site).origin;
@@ -496,6 +498,8 @@ async function beginConnection(mode: Mode, scopes: string[], site: string|undefi
     if (!!pendingClaim.staging !== staging) return text("A different approval is pending. Check sign_in_status first.",true);
     if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every(s => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
+    if (hint && new URL(pendingClaim.verifyUrl).searchParams.get("product")!==hint)
+      return text("The pending approval does not identify this product. Check sign_in_status before continuing.",true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
       return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
     return text(approvalMessage(pendingClaim));
@@ -546,9 +550,10 @@ async function beginConnection(mode: Mode, scopes: string[], site: string|undefi
     return text(`RevealWhy could not start a free project right now (HTTP ${r.status}). Try again in a minute. If it keeps failing, the person can sign up in RevealWhy, create a key under Keys (https://my.revealwhy.com/p/<product id>/keys) and set REVEALWHY_API_KEY.`, true);
   }
   const ttl = Number(r.data.expires_in) || 600;
-  if (site && mode === "sign_in") {
+  if ((site || hint) && mode === "sign_in") {
     const approval = new URL(r.data.verify_url);
-    approval.searchParams.set("site",new URL(site).origin);
+    if(site) approval.searchParams.set("site",new URL(site).origin);
+    if(hint) approval.searchParams.set("product",hint);
     r.data.verify_url = approval.href;
   }
   const made: Pending = { staging, upgrade,
@@ -823,7 +828,7 @@ async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolRes
   }
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true);
+  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true,typeof args.product_hint==="string"?args.product_hint:undefined);
   if (def.special === "sign_in_status") return pollSignIn(args.wait===true);
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);

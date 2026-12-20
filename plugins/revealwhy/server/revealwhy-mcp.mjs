@@ -22709,6 +22709,7 @@ ${JOURNEY_DISCLAIMER}`
     method: "POST",
     input: {
       test_staging: external_exports.boolean().optional().describe("For owner-requested end-to-end testing on a verified staging site, set true with site. One approval covers journeys, evidence, test roles, accounts and protected staging actions. Reuse the same connection."),
+      product_hint: external_exports.string().uuid().optional().describe("Pass the exact project UUID from a known RevealWhy product link when connecting. A suggestion only. The owner chooses and approves the product."),
       manage_journeys: external_exports.boolean().optional().describe("Single approval for managing the catalog, running checks and saving evidence. No visitor recording, accounts or external tickets."),
       change_access: external_exports.boolean().optional().describe("Only for an explicit product switch or a confirmed missing permission. Check sign_in_status first. Never for a second upload key."),
       site: external_exports.string().url().refine((value) => {
@@ -24592,7 +24593,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.28.2";
+var VERSION = "2.28.3";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -24872,7 +24873,7 @@ Show this clickable link and code in chat as a fallback. Do not create a questio
 async function presentApproval(p2) {
   const fallback = () => text(approvalMessage(p2));
   const url = new URL(p2.verifyUrl);
-  if (url.origin !== "https://my.revealwhy.com" || url.pathname !== "/app/start" || url.username || url.password || url.hash || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(p2.userCode) || url.searchParams.get("code") !== p2.userCode || url.searchParams.getAll("code").length !== 1 || [...url.searchParams.keys()].some((k) => k !== "site" && k !== "code") || env("OPEN_BROWSER") === "0") return fallback();
+  if (url.origin !== "https://my.revealwhy.com" || url.pathname !== "/app/start" || url.username || url.password || url.hash || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(p2.userCode) || url.searchParams.get("code") !== p2.userCode || url.searchParams.getAll("code").length !== 1 || [...url.searchParams.keys()].some((k) => k !== "site" && k !== "code" && k !== "product") || env("OPEN_BROWSER") === "0") return fallback();
   if (server.server.getClientCapabilities()?.elicitation?.url) {
     try {
       const result = await server.server.elicitInput({
@@ -24936,10 +24937,10 @@ function currentAccess(requested = []) {
   return base + (g.project_name ? untrusted(g.project_name) + " " : "") + (g.project_site ? untrusted(g.project_site) + ". " : "") + "Saved permissions allow me to " + plainScopes(g.scopes) + ". " + (missing.length ? "Additional access needed to " + plainScopes(missing) + ". Explain only this difference. Call sign_in with the boolean argument change_access=true and the required scopes. Never ask to tick every box. " + (missing.includes("write:jobs") ? editHelp : "") : "Use this connection. Do not request another key for the same task.");
 }
 var connecting;
-async function startFree(mode = "free", scopes = [], site, changeAccess = false, staging = false) {
-  const target = JSON.stringify([mode, DEFAULT_PROJECT_ID, site, changeAccess, staging, [...scopes].sort()]);
+async function startFree(mode = "free", scopes = [], site, changeAccess = false, staging = false, hint) {
+  const target = JSON.stringify([mode, DEFAULT_PROJECT_ID, hint, site, changeAccess, staging, [...scopes].sort()]);
   if (connecting) return target === connecting.target ? connecting.answer : text("An approval is already being prepared. Check sign_in_status first.", true);
-  const answer = beginConnection(mode, scopes, site, changeAccess, staging);
+  const answer = beginConnection(mode, scopes, site, changeAccess, staging, hint);
   connecting = { target, answer };
   try {
     return await answer;
@@ -24947,7 +24948,9 @@ async function startFree(mode = "free", scopes = [], site, changeAccess = false,
     connecting = void 0;
   }
 }
-async function beginConnection(mode, scopes, site, changeAccess, staging) {
+async function beginConnection(mode, scopes, site, changeAccess, staging, hint) {
+  if (hint && API_KEY && DEFAULT_PROJECT_ID && DEFAULT_PROJECT_ID !== hint)
+    return text("This connection belongs to another product. Keep it and use a separate profile for the requested product.", true);
   if (staging) {
     if (!site || !URL.canParse(site) || new URL(site).protocol !== "https:") return text("Specify the verified HTTPS staging site.", true);
     site = new URL(site).origin;
@@ -24982,6 +24985,8 @@ async function beginConnection(mode, scopes, site, changeAccess, staging) {
     if (!!pendingClaim.staging !== staging) return text("A different approval is pending. Check sign_in_status first.", true);
     if (upgrade && (!pendingClaim.upgrade?.inPlace || pendingClaim.upgrade?.project !== upgrade.project || !upgrade.scopes.every((s) => pendingClaim?.upgrade?.scopes.includes(s))))
       return text("The pending approval does not cover this change. Finish it with sign_in_status or let it expire before requesting editing access.", true);
+    if (hint && new URL(pendingClaim.verifyUrl).searchParams.get("product") !== hint)
+      return text("The pending approval does not identify this product. Check sign_in_status before continuing.", true);
     if (site && new URL(pendingClaim.verifyUrl).searchParams.get("site") !== new URL(site).origin)
       return text("A different approval request is pending. Cancel it or wait for expiry before connecting this site.", true);
     return text(approvalMessage(pendingClaim));
@@ -25028,9 +25033,10 @@ async function beginConnection(mode, scopes, site, changeAccess, staging) {
     return text(`RevealWhy could not start a free project right now (HTTP ${r.status}). Try again in a minute. If it keeps failing, the person can sign up in RevealWhy, create a key under Keys (https://my.revealwhy.com/p/<product id>/keys) and set REVEALWHY_API_KEY.`, true);
   }
   const ttl = Number(r.data.expires_in) || 600;
-  if (site && mode === "sign_in") {
+  if ((site || hint) && mode === "sign_in") {
     const approval = new URL(r.data.verify_url);
-    approval.searchParams.set("site", new URL(site).origin);
+    if (site) approval.searchParams.set("site", new URL(site).origin);
+    if (hint) approval.searchParams.set("product", hint);
     r.data.verify_url = approval.href;
   }
   const made = {
@@ -25281,7 +25287,7 @@ async function runTool(def, args) {
   }
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check", "run:tests", "write:job_import", "write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true, args.test_staging === true);
+  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check", "run:tests", "write:job_import", "write:jobs"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : void 0, args.change_access === true, args.test_staging === true, typeof args.product_hint === "string" ? args.product_hint : void 0);
   if (def.special === "sign_in_status") return pollSignIn(args.wait === true);
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);
