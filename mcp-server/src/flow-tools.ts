@@ -700,9 +700,9 @@ const work: FlowTool[] = [
   },
 
   {
-    name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"run:tests",write:false,
+    name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"read:job_check",write:false,
     input:{id:journeyId,site:z.string().url(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
-    description:"Start a fresh run or retest. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
+    description:"Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run:async(a,c)=>{
       const call=c.raw??c.api;
       const list=await call(p(c.projectId)+"/jobs");
@@ -714,7 +714,7 @@ const work: FlowTool[] = [
       if(!r.ok)return bad(r.error);
       if(r.data.site!==a.site||r.data.version!==version)return bad("Site or catalog changed. Refresh the product.");
       const home=appUrl()+"/p/"+enc(c.projectId);
-      return ok(json({version,site:a.site,started:false,plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
+      return ok(json({version,site:a.site,canRun:r.data.canRun,started:false,plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
         walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
         nextOffset:r.data.nextOffset}));
     }
@@ -767,10 +767,10 @@ const work: FlowTool[] = [
   journeyTicketTool("notion"),
   journeyTicketTool("github"),
   {
-    name:"journey_readiness",title:"Check what can run",scope:"run:tests",write:false,
+    name:"journey_readiness",title:"Check what can run",scope:"read:job_check",write:false,
     input:{version:z.number().int().positive(),site:z.string().url(),id:journeyId.optional(),offset:z.number().int().nonnegative().optional(),
       publicOnly:z.boolean().optional(),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
-    description:"Check one route and its dependencies or page through the active catalog before starting. Include additional needs from the user's goal. No sessions, mail or changes. Readiness is not a test result. Resolve infrastructure blocks once per product. Keep this plan private from blind visitors.",
+    description:"Check one route and its dependencies or page through the active catalog before starting. Include additional needs from the user's goal. No sessions, mail or changes. Never request test access or revoke connections for this check. Readiness is not a test result. Resolve infrastructure blocks once per product. Keep this plan private from blind visitors.",
     run:async(a,c)=>fromApi(await c.api(p(c.projectId)+"/jobs/readiness","POST",a))
   },
   {

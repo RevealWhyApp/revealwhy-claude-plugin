@@ -23277,10 +23277,10 @@ var work = [
   {
     name: "prepare_journey",
     title: "Prepare a fresh journey or recheck",
-    scope: "run:tests",
+    scope: "read:job_check",
     write: false,
     input: { id: journeyId, site: external_exports.string().url(), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
-    description: "Start a fresh run or retest. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
+    description: "Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run: async (a, c) => {
       const call = c.raw ?? c.api;
       const list = await call(p(c.projectId) + "/jobs");
@@ -23295,6 +23295,7 @@ var work = [
       return ok(json({
         version: version2,
         site: a.site,
+        canRun: r.data.canRun,
         started: false,
         plan: home + "/journeys/" + enc2(a.id),
         setup: home + "/setup/site",
@@ -23369,7 +23370,7 @@ var work = [
   {
     name: "journey_readiness",
     title: "Check what can run",
-    scope: "run:tests",
+    scope: "read:job_check",
     write: false,
     input: {
       version: external_exports.number().int().positive(),
@@ -23379,7 +23380,7 @@ var work = [
       publicOnly: external_exports.boolean().optional(),
       needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional()
     },
-    description: "Check one route and its dependencies or page through the active catalog before starting. Include additional needs from the user's goal. No sessions, mail or changes. Readiness is not a test result. Resolve infrastructure blocks once per product. Keep this plan private from blind visitors.",
+    description: "Check one route and its dependencies or page through the active catalog before starting. Include additional needs from the user's goal. No sessions, mail or changes. Never request test access or revoke connections for this check. Readiness is not a test result. Resolve infrastructure blocks once per product. Keep this plan private from blind visitors.",
     run: async (a, c) => fromApi(await c.api(p(c.projectId) + "/jobs/readiness", "POST", a))
   },
   {
@@ -23972,7 +23973,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.24.2";
+var VERSION = "2.24.3";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
