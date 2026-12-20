@@ -7269,7 +7269,7 @@ function activity(root, scope, id, now = Date.now()) {
       scope: "This local connection and journey. Counts MCP approval requests, not questions asked separately by the assistant. Browser stops are not verdicts."
     };
   }
-  const actions = ["start", "stop", "click", "type", "recipient", "signin", "scroll", "look", "wait", "back"];
+  const actions = ["start", "stop", "click", "type", "recipient", "signin", "scroll", "look", "wait", "back", "reopen"];
   const outcomes = ["observed", "uncertain", "refused", "inspection", "closed"];
   function readDraft(path) {
     try {
@@ -22007,7 +22007,9 @@ function fenceUntrusted(data, depth = 0) {
   if (Array.isArray(data)) return data.map((v) => fenceUntrusted(v, depth + 1));
   const out = {};
   for (const [k, v] of Object.entries(data)) {
-    if (UNTRUSTED_TREE_KEYS.has(k)) out[k] = fenceTree(v, depth + 1, null);
+    if (k === "accountStage" && v && typeof v === "object" && !Array.isArray(v) && "expected" in v && typeof v.expected === "string" && ["signed_out", "new", "returning", "at_limit", "invited", "shared", "revoked"].includes(v.expected)) {
+      out[k] = { ...fenceUntrusted(v, depth + 1), expected: v.expected };
+    } else if (UNTRUSTED_TREE_KEYS.has(k)) out[k] = fenceTree(v, depth + 1, null);
     else if (UNTRUSTED_KEYS.has(k) && typeof v === "string" && v !== "") out[k] = untrusted(v);
     else if (ADDRESS_KEYS.has(k) && typeof v === "string" && isAddress(v)) out[k] = untrusted(v);
     else if (UNTRUSTED_KEYS.has(k) && Array.isArray(v) && v.every((x) => typeof x === "string")) out[k] = v.map((x) => untrusted(x));
@@ -23460,6 +23462,7 @@ var VERDICT_SAY = { done: "done", done_with_struggle: "done with a struggle", no
 var jobView = (j) => ({
   id: j?.id,
   role: j?.role,
+  account_stage: j?.account_stage,
   goal: untrusted(j?.goal ?? ""),
   done_when: Array.isArray(j?.done_when) ? j.done_when.map((x) => untrusted(x)) : [],
   ...Array.isArray(j?.devices) ? { devices: j.devices } : {},
@@ -23492,6 +23495,7 @@ var journeyId = external_exports.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 var roleId = external_exports.string().regex(/^[a-z0-9_-]{1,64}$/);
 var short = external_exports.string().trim().min(1).max(120);
 var leg = external_exports.object({
+  account_stage: external_exports.enum(["signed_out", "new", "returning", "at_limit", "invited", "shared", "revoked"]).optional().describe("Starting state. Use separate legs for a first visit and a return with saved data. Never assume a login proves that state."),
   id: journeyId,
   role: roleId,
   goal: external_exports.string().trim().min(1).max(400),
@@ -23531,10 +23535,11 @@ function nextSteps(walks) {
       groups.set(block, group);
     }
   }
-  return { ready, waiting, actions: Array.from(groups, ([reason, affected]) => ({
+  const inspectionOnly = walks.filter((w) => w.state === "blocked" && w.blocks?.length === 1 && w.blocks[0] === "live_read_only" && !w.after).map((w) => w.id + "/" + w.device);
+  return { ready, waiting, ...inspectionOnly.length ? { inspectionOnly } : {}, actions: Array.from(groups, ([reason, affected]) => ({
     reason,
     affected: [...affected],
-    next: reason === "read_only" || reason === "staging_access" ? "Keep the connection. Request access only for an explicitly requested run." : reason === "account_busy" ? "Wait for the current walk to finish. Recheck with the same account." : reason === "fixture_required" ? "The starting record is unverified. Check the existing test item before creating anything. This is not a product failure." : reason === "pending_handover" ? "Wait for the same item to reach the next role." : reason === "account_missing" || reason === "inbox_missing" ? "Check saved roles and approved testers before setup. Never request a password in chat." : "Resolve this once for all affected steps. Keep the connection."
+    next: reason === "read_only" || reason === "staging_access" ? "Keep the connection. Request access only for an explicitly requested run." : reason === "live_read_only" ? "For variants listed in inspectionOnly, use walk_journey with inspectOnly=true to verify visible prerequisites. Do not retry sign-in for write access or claim a change was completed." : reason === "account_busy" ? "Wait for the current walk to finish. Recheck with the same account." : reason === "fixture_required" ? "The starting record is unverified. Check the existing test item before creating anything. This is not a product failure." : reason === "pending_handover" ? "Wait for the same item to reach the next role." : reason === "account_missing" || reason === "inbox_missing" ? "Check saved roles and approved testers before setup. Never request a password in chat." : "Resolve this once for all affected steps. Keep the connection."
   })) };
 }
 function journeyTicketTool(target) {
@@ -23677,6 +23682,7 @@ var work = [
         legs.push({
           id,
           link,
+          account_stage: job.account_stage,
           role: untrusted(job.role),
           goal: untrusted(job.goal),
           after: job.chain?.after,
@@ -23717,6 +23723,91 @@ var work = [
         nextOffset: offset + 12 < order.length ? offset + 12 : null,
         handovers: "Planned only. Verify receipt of the same test item by the next role before reporting an end-to-end pass."
       }));
+    }
+  },
+  {
+    name: "prepare_returning_owner",
+    title: "Prepare the managed owner\u2019s first demo product",
+    scope: "write:setup",
+    write: true,
+    input: { id: journeyId, version: external_exports.number().int().positive(), device: walkDevice, firstJourney: external_exports.object({
+      role: external_exports.string().trim().min(1).max(50),
+      goal: external_exports.string().trim().min(1).max(180),
+      criterion: external_exports.string().trim().min(1).max(180)
+    }).strict().optional() },
+    description: "Only for RevealWhy's own configured test workspace. Prepare a returning owner through the normal website form if their product list is empty. Use firstJourney separately to fill the first journey form on the existing owned demo when the list is empty. Requires write:jobs. No arbitrary websites. Check the returned screen and reopen in a fresh walk. This is setup only.",
+    run: async (a, c) => {
+      if (c.policy === "inspect_only") return bad("This installation only inspects screens.");
+      const run2 = async (setup2) => {
+        const session = randomUUID2();
+        const request = (step) => (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", {
+          site: "https://my.revealwhy.com",
+          version: a.version,
+          id: a.id,
+          device: a.device,
+          session,
+          ...setup2 ? { ownerSetup: a.firstJourney ? "first_journey" : true } : {},
+          step
+        });
+        const steps = [{ action: "start" }, { action: "click", name: "Sign in" }, { action: "signin" }];
+        if (setup2 && a.firstJourney) steps.push(
+          { action: "click", name: "New journey" },
+          { action: "type", label: "Who is doing this?", text: a.firstJourney.role },
+          { action: "type", label: "What do they want to do?", text: a.firstJourney.goal },
+          { action: "type", label: "How will you know it worked?", text: a.firstJourney.criterion },
+          { action: "click", name: "Save 1 journey" }
+        );
+        else if (setup2) steps.push(
+          { action: "click", name: "Add your first product" },
+          { action: "type", label: "Address of your live site", text: "https://my.revealwhy.com" },
+          { action: "click", name: "Add this website" }
+        );
+        let image, at = 0;
+        try {
+          for (const step of steps) {
+            const r = await request(step).catch(() => null);
+            if (!r?.ok || typeof r.data?.image !== "string" || !r.data.image.startsWith("iVBORw0KGgo"))
+              return { at, image, error: r && !r.ok ? r.error : "No confirmed screen" };
+            image = r.data.image;
+            if (step.action === "signin" && !r.data.signedIn) return { at, image, error: "Sign-in not confirmed" };
+            ++at;
+          }
+          return { at, image };
+        } finally {
+          await request({ action: "stop" }).catch(() => void 0);
+        }
+      };
+      const first = await run2(true);
+      if (first.at < (a.firstJourney ? 7 : 5)) return { text: json({
+        setup: first.at === 3 && !a.firstJourney ? "inspect_existing" : "incomplete",
+        at: first.at,
+        error: first.error,
+        verified: false,
+        next: a.firstJourney ? "Inspect the form and the existing catalog. Do not retry a submission." : "Inspect the screen. If a product already exists, reuse it."
+      }), image: first.image };
+      const fresh = await run2(false);
+      return { text: json({
+        setup: fresh.error ? "reopen_failed" : "inspect_reopened_product",
+        verified: false,
+        submissionError: first.error,
+        reopenError: fresh.error,
+        next: "Check the product in this fresh session. Do not resubmit the form."
+      }), image: fresh.image };
+    }
+  },
+  {
+    name: "register_managed_login",
+    title: "Register a managed test login",
+    scope: "write:accounts",
+    write: true,
+    input: { confirm_email: external_exports.boolean().optional(), id: journeyId, site: external_exports.literal("https://my.revealwhy.com"), version: external_exports.number().int().positive(), device: external_exports.enum(["computer", "phone", "tablet"]) },
+    description: "Only for RevealWhy's configured self-test product. Register a newly provisioned managed login once for the exact journey role. Use confirm_email=true separately after registration to open the managed confirmation email. Skip guest and invitation flows. Never retry an uncertain submission. Verify actual sign-in separately.",
+    run: async (a, c) => {
+      if (c.policy === "inspect_only") return bad("This installation only inspects screens.");
+      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { id: a.id, site: a.site, version: a.version, device: a.device, session: randomUUID2(), step: { action: a.confirm_email ? "confirm_managed" : "register_managed" } });
+      if (!r.ok) return bad(r.error);
+      const state = external_exports.enum(["confirmation_clicked", "confirmation_screen_verified", "confirmation_unknown", "confirmation_opened", "confirmation_refused", "no_confirmation_link", "no_verification_mail", "ambiguous_message", "registered_unverified", "already_exists_unverified", "identity_mismatch", "registration_refused", "rate_limited", "password_policy"]).safeParse(r.data?.registration);
+      return ok(json({ registration: state.success ? state.data : "registration_unknown", signedIn: false, next: "Verify sign-in separately. Never repeat an uncertain signup." }));
     }
   },
   {
@@ -23819,7 +23910,7 @@ var work = [
         coordination: nextSteps(r.data.walks),
         plan: home + "/journeys/" + enc2(a.id),
         setup: home + "/setup/site",
-        walks: r.data.walks.map((w) => ({ id: w.id, role: w.role, accounts: w.accounts, device: w.device, after: w.after, receivers: w.receivers, required: w.required, state: w.state, blocks: w.blocks, next: w.next })),
+        walks: r.data.walks.map((w) => ({ id: w.id, role: w.role, accountStage: w.accountStage, accounts: w.accounts, device: w.device, after: w.after, receivers: w.receivers, required: w.required, state: w.state, blocks: w.blocks, next: w.next })),
         nextOffset: r.data.nextOffset
       }));
     }
@@ -23829,9 +23920,22 @@ var work = [
     title: "Explain the latest saved check and compare equivalent attempts",
     scope: "read:job_check",
     write: false,
-    input: { id: journeyId, check: external_exports.string().regex(/^ji_[a-f0-9]{24}$/).optional().describe("Exact saved import ID. Use the same ID for every page."), draftDevice: external_exports.enum(["computer", "phone", "tablet"]).optional(), offset: external_exports.number().int().nonnegative().optional() },
-    description: "After saving, set check to the returned import ID. Never substitute a newer check. Give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
+    input: { link: external_exports.string().url().max(1e3).optional(), id: journeyId.optional(), check: external_exports.string().regex(/^ji_[a-f0-9]{24}$/).optional().describe("Exact saved import ID. Use the same ID for every page."), draftDevice: external_exports.enum(["computer", "phone", "tablet"]).optional(), offset: external_exports.number().int().nonnegative().optional() },
+    description: "Pass either a private team link copied from Studio or a saved journey id. A report link pins that exact check. After saving, set check to the returned import ID. Never substitute a newer check. Give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
     run: async (a, c) => {
+      if (a.link !== void 0) {
+        const u = new URL(a.link);
+        const home = "/p/" + enc2(c.projectId);
+        const suffix = u.pathname.slice(home.length);
+        const report2 = /^\/connected\/(ji_[0-9a-f]{24})$/.exec(suffix);
+        const legacy = /^\/connected\/(ji_[0-9a-f]{24})\/jobs\/([A-Za-z0-9_-]{1,16})$/.exec(suffix);
+        const id = legacy?.[2] ?? u.searchParams.get("journey");
+        const check2 = legacy?.[1] ?? report2?.[1];
+        if (u.origin !== new URL(appUrl()).origin || u.username || u.password || u.hash || !u.pathname.startsWith(home) || suffix !== "" && !report2 && !legacy || [...u.searchParams].length !== (legacy ? 0 : 1) || !journeyId.safeParse(id).success || a.id !== void 0 && a.id !== id || a.check !== void 0 && a.check !== check2)
+          return bad("Use a journey or report link for this connected product. Do not mix different checks.");
+        a = { ...a, id, check: check2 };
+      }
+      if (!journeyId.safeParse(a.id).success) return bad("Provide a saved journey ID or its team link.");
       const call = c.raw ?? c.api;
       const r = await call(p(c.projectId) + "/jobs/journeys/" + enc2(a.id));
       if (!r.ok) return bad(r.error);
@@ -23844,7 +23948,7 @@ var work = [
       const draft = c.activity?.(a.id).latestDraft(a.draftDevice);
       if (!latest) return ok(json({ link, draft, checked: false, next: draft ? "No published result. Review local activity and verify the last action before continuing. Never repeat an unconfirmed submission." : "Use prepare_journey. No observed results yet." }));
       const routes = latest.routes.map((v) => {
-        const earlier = latest.list_version && v.by && v.device && v.route && history.slice(1).find((x) => x.source === latest.source && x.source_ref !== latest.source_ref && x.list_version === latest.list_version && x.routes.filter((u) => u.by === v.by && u.device === v.device && u.route === v.route).length === 1);
+        const earlier = latest.list_version && v.by && v.by !== "unknown" && v.device && v.device !== "unknown" && v.route && history.slice(1).find((x) => x.source === latest.source && x.source_ref !== latest.source_ref && x.list_version === latest.list_version && x.routes.filter((u) => u.by === v.by && u.device === v.device && u.route === v.route).length === 1);
         const before = earlier && earlier.routes.find((u) => u.by === v.by && u.device === v.device && u.route === v.route);
         return {
           by: v.by ?? "unknown",
@@ -23856,7 +23960,7 @@ var work = [
         };
       });
       const contrasts = routes.map((v) => {
-        if (!latest.list_version || !v.device || !v.route || !v.by || v.by === "unknown") return [];
+        if (!latest.list_version || !v.device || v.device === "unknown" || !v.route || !v.by || v.by === "unknown") return [];
         const seen = /* @__PURE__ */ new Set();
         return history.flatMap((x) => x.list_version !== latest.list_version ? [] : x.routes.flatMap((u) => {
           if (!["participant", "session", "agent", "simulation"].includes(u.by) || u.by === v.by || u.device !== v.device || u.route !== v.route || seen.has(u.by)) return [];
@@ -23873,7 +23977,7 @@ var work = [
       const issues = imp.data.findings.filter((f) => f.job_id === a.id && f.status === "open" && j.links.some((l) => l.kind === "finding" && l.status === "open" && l.ref === f.key && l.last_check === latest.source_ref));
       return ok(json({
         ...summary,
-        report: appUrl() + "/p/" + enc2(c.projectId) + "/connected/" + enc2(latest.source_ref),
+        report: appUrl() + "/p/" + enc2(c.projectId) + "/connected/" + enc2(latest.source_ref) + "?journey=" + enc2(a.id),
         findingScope: "Currently open issues still linked to this check. Use report for the original observations.",
         total: issues.length,
         nextOffset: offset + 5 < issues.length ? offset + 5 : null,
@@ -23944,7 +24048,7 @@ var work = [
         version: r.data.version,
         count: matches.length,
         nextOffset: matches.length > offset + 20 ? offset + 20 : null,
-        journeys: matches.slice(offset, offset + 20).map((j) => ({ id: j.id, link: link(j.id), role: j.role, goal: untrusted(j.goal), devices: j.devices ?? ["computer"], after: j.chain?.after }))
+        journeys: matches.slice(offset, offset + 20).map((j) => ({ id: j.id, link: link(j.id), role: j.role, goal: untrusted(j.goal), account_stage: j.account_stage, devices: j.devices ?? ["computer"], after: j.chain?.after }))
       }));
     }
   },
@@ -23953,26 +24057,42 @@ var work = [
     title: "Add a situation or a chain to the existing catalog",
     scope: "write:jobs",
     write: true,
-    input: { roles: external_exports.array(external_exports.object({ id: roleId, who: external_exports.string().trim().min(1).max(200) }).strict()).max(20).optional(), legs: external_exports.array(leg).min(1).max(20) },
-    description: "Translate the user's situation into role goals and observable success. Preview additions only. Use chain.after to reference a prior leg with the same object. Supply only new roles. Save with import_jobs(preview_id, confirm:true) after approval. No replacement of existing journeys.",
+    input: {
+      roles: external_exports.array(external_exports.object({ id: roleId, who: external_exports.string().trim().min(1).max(200) }).strict()).max(20).optional(),
+      legs: external_exports.array(leg).max(20),
+      stages: external_exports.array(external_exports.object({ id: journeyId, account_stage: leg.shape.account_stage.unwrap() }).strict()).min(1).max(500).optional(),
+      version: external_exports.number().int().positive().optional()
+    },
+    description: "Translate the user's situation into role goals and observable success. For existing journeys use stages with the current version and legs=[] to preview just the account stages. Use chain.after to reference a prior leg with the same object. Supply only new roles. Save with import_jobs(preview_id, confirm:true) after approval. No replacement of existing journeys.",
     run: async (a, c) => {
       const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs");
       if (!r.ok) return bad(r.error);
       const roles = [...r.data.roles ?? []], prior = [...r.data.jobs ?? []];
+      if (!a.legs.length && !a.stages?.length) return bad("Supply a journey or a starting state.");
+      if (a.stages?.length) {
+        if (!a.version || a.version !== r.data.version) return bad("Refresh the journey list before assigning starting states.");
+        const seen = /* @__PURE__ */ new Set();
+        for (const change of a.stages) {
+          const index = prior.findIndex((job) => job.id === change.id && !job.archived);
+          if (index < 0 || seen.has(change.id)) return bad("Use each active journey ID once.");
+          seen.add(change.id);
+          prior[index] = { ...prior[index], account_stage: change.account_stage };
+        }
+      }
       for (const role of a.roles ?? []) {
         if (roles.some((x) => x.id === role.id)) return bad("Role already exists. Reuse its ID and omit its definition.");
         roles.push(role);
       }
       for (const j of a.legs) {
         if (!roles.some((x) => x.id === j.role)) return bad("Define the missing role first.");
-        if (prior.some((x) => x.id === j.id || x.role === j.role && x.goal.trim().toLowerCase() === j.goal.toLowerCase())) return bad("ID or goal already exists. Use find_journeys.");
+        if (prior.some((x) => x.id === j.id || x.role === j.role && x.account_stage === j.account_stage && x.goal.trim().toLowerCase() === j.goal.toLowerCase())) return bad("ID or goal already exists. Use find_journeys.");
         if (j.chain && !prior.some((x) => x.id === j.chain.after)) return bad("Add the sending leg before its receiver.");
         prior.push({ ...j, source: "drafted" });
       }
       const id = "jl_" + randomBytes(9).toString("hex");
       for (const [key, h] of heldJobLists) if (c.now() - h.readAt > JOB_LIST_HOLD_MS) heldJobLists.delete(key);
       heldJobLists.set(id, { id, projectId: c.projectId, readAt: c.now(), baseVersion: r.data.version ?? null, list: { schema: "job-list/1", roles, jobs: prior }, source: "drafted" });
-      return ok(json({ preview_id: id, saved: false, addedRoles: (a.roles ?? []).map((r2) => ({ id: r2.id, who: untrusted(r2.who) })), added: a.legs.map(jobView), total: prior.length, next: "Review and confirm this addition before saving." }));
+      return ok(json({ preview_id: id, saved: false, addedRoles: (a.roles ?? []).map((r2) => ({ id: r2.id, who: untrusted(r2.who) })), added: a.legs.map(jobView), stages: a.stages, total: prior.length, next: "Review and confirm this addition before saving." }));
     }
   },
   {
@@ -23995,7 +24115,7 @@ var work = [
       session: external_exports.string().uuid().optional(),
       publicOnly: external_exports.boolean().optional(),
       step: external_exports.discriminatedUnion("action", [
-        external_exports.object({ action: external_exports.enum(["start", "look", "signin", "wait", "back", "stop"]) }).strict(),
+        external_exports.object({ action: external_exports.enum(["start", "look", "signin", "wait", "back", "reopen", "stop"]) }).strict(),
         external_exports.object({ action: external_exports.literal("click"), name: short, index: external_exports.number().int().min(1).max(50).optional() }).strict(),
         external_exports.object({ action: external_exports.literal("scroll"), direction: external_exports.enum(["up", "down", "left", "right"]) }).strict(),
         external_exports.object({ action: external_exports.literal("recipient"), label: short, role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional() }).strict(),
@@ -24058,11 +24178,16 @@ var work = [
         }
         if (row.required.includes("write") && !staging) return bad("This goal needs a staging walk. Use complete on start for a requested full test, or inspectOnly for separate read-only inspection.");
       }
-      const session = a.step.action === "start" ? randomUUID2() : a.session;
+      let session = a.step.action === "start" ? randomUUID2() : a.session;
       if (!session) return bad("Start a fresh walk first.");
       const payload = { ...staging ? { staging: true } : {}, ...a.transfer ? { transfer: a.transfer } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true };
       const walk = (step) => (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...payload, step });
       let r = await walk(a.step);
+      const restarted = !r.ok && start && !staging && !delivery && !a.transfer && /\(walk_frame_missing\)$/.test(r.error);
+      if (restarted) {
+        payload.session = session = randomUUID2();
+        r = await walk(a.step);
+      }
       let recovery;
       if (!r.ok && old && !stop && !start && /\((walk_timeout|walk_driver_error|walk_frame_missing|walk_action_refused|step_refused)\)$/.test(r.error)) {
         const current = await walk({ action: "look" });
@@ -24080,9 +24205,9 @@ var work = [
       );
       const signInHint = "Use signin on the sign-in form. If only a Sign in button is visible, open it first, inspect the next screen and use signin on the trusted form. Never type credentials into chat.";
       if (!r.ok) {
-        if (a.step.action === "signin") return bad(r.error + " " + signInHint);
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc2(c.projectId) + "/setup/accounts). Do not request another plugin key.");
+        if (a.step.action === "signin" && /\((step_refused|walk_action_refused)\)$/.test(r.error)) return bad(r.error + " " + signInHint);
         const uncertain = a.step.action === "start" && /within 60 s|walk_unavailable|invalid_frame|runner_unavailable/.test(r.error);
         return bad(r.error + (uncertain ? " Use this session for stop only: " + session : ""));
       }
@@ -24121,6 +24246,7 @@ var work = [
         draftSaved,
         fixture: start && a.fixtureRef ? "Check that the approved item and starting state match on screen before acting." : void 0,
         inspection: inspection ? "Read-only exploration. Identify any required changes before a separate execution. Never report a write as completed." : void 0,
+        initialFrameRetried: restarted || void 0,
         signInHint: start || a.step.action === "signin" && !r.data.signedIn ? signInHint : void 0,
         handover,
         incoming,
@@ -24137,7 +24263,7 @@ var work = [
     title: "Prepare a user test for friends or customers",
     scope: "write:studies",
     write: true,
-    input: { id: journeyId, version: external_exports.number().int().positive(), start_url: external_exports.string().url(), count: external_exports.number().int().min(1).max(100), audience: external_exports.enum(["general_public", "customers", "employees", "students"]), confirm: external_exports.boolean() },
+    input: { id: journeyId, version: external_exports.number().int().positive(), start_url: external_exports.string().url(), participantTask: external_exports.string().trim().min(3).max(500).optional().describe("Goal for the participant when the saved journey describes the organizer. Omit steps, test credentials and success criteria."), count: external_exports.number().int().min(1).max(100), audience: external_exports.enum(["general_public", "customers", "employees", "students"]), confirm: external_exports.boolean() },
     description: "Create a camera-off, strictly masked participant study from one saved goal with individual links. Confirm the audience, site and number of links. Never send invitations. Requires read:job_check and write:studies. Participant consent and recorder setup are still needed.",
     run: async (a, c) => {
       const get = c.raw ?? c.api;
@@ -24149,9 +24275,30 @@ var work = [
       if (!r.ok) return bad(r.error);
       const j = r.data.jobs?.find((x) => x.id === a.id && !x.archived);
       if (!j || r.data.version !== a.version) return bad("Refresh the saved journey first.");
-      const body = { name: ("[" + j.id + " v" + a.version + "] " + j.goal).slice(0, 120), taskText: j.goal, startUrl: url.href, maskMode: "strict", camera: "off", audience: a.audience };
-      if (!a.confirm) return ok(json({ preview: untrusted(json(body)), links: a.count, created: false }));
+      const body = { name: ("[" + j.id + " v" + a.version + "] " + j.goal).slice(0, 120), taskText: a.participantTask ?? j.goal, startUrl: url.href, maskMode: "strict", camera: "off", audience: a.audience };
+      if (!a.confirm) return ok(json({
+        preview: untrusted(json(body)),
+        links: a.count,
+        created: false,
+        studyAccess: c.grantedScopes?.includes("write:studies") ? "listed" : c.grantedScopes ? "not_listed" : "unknown",
+        ...c.grantedScopes && !c.grantedScopes.includes("write:studies") ? {
+          next: "Participant studies are not listed for this connection. Check sign_in_status before creation. Keep the same product and key."
+        } : {}
+      }));
       const root = p(c.projectId) + "/studies";
+      const existing = await get(root);
+      if (existing.ok && existing.data?.linksEnabled === false)
+        return bad("Participant links are disabled for this service. No study created. Keep this connection.");
+      if (existing.ok && Array.isArray(existing.data?.studies)) {
+        const prior = existing.data.studies.find((s) => s.name === body.name && s.startUrl === body.startUrl && s.taskText === body.taskText && s.audience === body.audience && s.camera === "off" && s.maskMode === "strict");
+        if (prior?.id) return ok(json({
+          studyId: prior.id,
+          created: false,
+          sent: false,
+          existing: true,
+          next: "Use this study. Check existing invitations before issuing more links."
+        }));
+      }
       const made = await get(root, "POST", body);
       if (!made.ok) return bad(made.error);
       const id = made.data.id;
@@ -24664,7 +24811,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.29.0";
+var VERSION = "2.29.1";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -24806,6 +24953,9 @@ async function apiCall(path, scope, method = "GET", body) {
   else if (res.ok) keyRejected = false;
   if (res.status === 401 && KEY_SOURCE === "start_free") {
     return KEY_VIA === "sign_in" ? { ok: false, error: "RevealWhy no longer accepts the key this session got from sign_in (it was revoked or expired). Call sign_in to sign in again." } : { ok: false, error: "RevealWhy no longer accepts the key this session got from start_free (it was revoked or expired). Call start_free to connect again." };
+  }
+  if (res.status === 403 && scope === "write:studies" && /lacks the required scope/.test(payload)) {
+    return { ok: false, error: 'This connection cannot create participant studies or links. Keep the existing connection. Use sign_in with change_access=true and scopes=["write:studies"] for the same product. After approval check sign_in_status. Do not retry a study already created.' };
   }
   if (res.status === 403 && scope === "write:jobs" && method === "PUT" && path.endsWith("/jobs")) {
     return { ok: false, error: "RevealWhy denied this catalog change. Keep the draft locally. Check sign_in_status for permission to add and edit journeys. Saving results is a separate permission. Do not ask for a manual key. " + (KEY_SOURCE === "env" ? "This configured key cannot be replaced by sign_in. Use a session without the configured key for browser approval." : editHelp) };
@@ -25401,6 +25551,7 @@ async function runFlowTool(tool, args) {
   const ctx = {
     connection,
     activity: history,
+    grantedScopes: receipt.api_key === API_KEY && receipt.project_id === projectId ? receipt.scopes : void 0,
     policy: !restriction || restriction === "automatic" ? "automatic" : restriction === "no_access_requests" ? "no_access_requests" : "inspect_only",
     requestAccess: async (site, stage, id) => {
       if (KEY_SOURCE !== "start_free" || keyRejected || DEFAULT_PROJECT_ID !== projectId || receipt.project_id !== projectId || receipt.api_key !== API_KEY || !receipt.project_site || !URL.canParse(receipt.project_site) || new URL(receipt.project_site).origin !== site || receipt.expires_at && Date.parse(receipt.expires_at) <= Date.now())

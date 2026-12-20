@@ -25,7 +25,7 @@ const GIVES = ['link', 'record', 'invite', 'text'];
 const RULES = ['pay', 'send', 'sales', 'credential', 'not_own'];
 const SOURCES = ['pasted', 'drafted'];
 const EVIDENCE = ['product', 'docs', 'owner', 'code', 'assumed'];
-const JOB_KEYS = ['id', 'role', 'goal', 'job', 'done_when', 'variants', 'critical', 'needs_existing', 'devices', 'chain', 'collaborators', 'constraints', 'limits', 'source', 'evidence', 'archived'];
+const JOB_KEYS = ['id', 'role', 'goal', 'job', 'done_when', 'variants', 'critical', 'account_stage', 'needs_existing', 'devices', 'chain', 'collaborators', 'constraints', 'limits', 'source', 'evidence', 'archived'];
 // local only: kept in jobs.yaml, never in the stored list
 const JOB_LOCAL = ['steps_seen', 'last_check'];
 const ROLE_LOCAL = ['account_file'];
@@ -90,6 +90,11 @@ export function checkList(input) {
     if (o.done_when === undefined && j.done_when === undefined) bad('missing', `${p}.done_when`);
     const variants = list(j.variants, `${p}.variants`, 5, 120);
     if (variants) o.variants = variants;
+    if (j.account_stage !== undefined) {
+      if (!['signed_out','new','returning','at_limit','invited','shared','revoked'].includes(j.account_stage))
+        bad('invalid_account_stage', `${p}.account_stage`);
+      else o.account_stage = j.account_stage;
+    }
     if (j.critical !== undefined) {
       if (typeof j.critical !== 'boolean') bad('invalid_boolean', `${p}.critical`);
       else o.critical = j.critical;

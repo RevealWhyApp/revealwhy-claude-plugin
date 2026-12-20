@@ -45,7 +45,7 @@ export function activity(root:string, scope:string[], id:string, now=Date.now())
      scope:"This local connection and journey. Counts MCP approval requests, not questions asked separately by the assistant. Browser stops are not verdicts."};
  }
  // One atomic, local activity draft per attempt. No page text or user input.
- const actions=["start","stop","click","type","recipient","signin","scroll","look","wait","back"];
+ const actions=["start","stop","click","type","recipient","signin","scroll","look","wait","back","reopen"];
  const outcomes=["observed","uncertain","refused","inspection","closed"];
  type Step={action:string;outcome:string;at:number};
  type Draft={version:number;device:string;steps:Step[]};

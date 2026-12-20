@@ -41,7 +41,7 @@ claude mcp add revealwhy --env REVEALWHY_API_KEY=rw_... --env REVEALWHY_PROJECT_
 
 Requires Node.js 18 or later.
 
-## Tools (124: 71 read-only, 48 writes, 5 that connect without a key)
+## Tools (126: 71 read-only, 50 writes, 5 that connect without a key)
 
 Use `journey_episode` for a protected evidence link, `journey_story` to trace roles and alternatives, `prepare_journey` before walking a chain, `review_journey` after saving and `journey_notion` or `journey_github` for reviewed exports.
 ## Start with a situation
@@ -133,6 +133,7 @@ never implied by `manage:project`, and only work while the person who made the k
 | | `list_test_copies`, `add_test_copy` | Test copies of the site. Declaring one a test copy is the owner's statement in the app |
 | 2 Who uses it | `list_kinds`, `add_kind`, `describe_kind`, `write_kind_profile`, `read_kind_profile`, `set_trait_card` | Kinds of user and their cards (never accessibility needs; never replacing a trait the owner set); `write_kind_profile` has RevealWhy write a kind's profile from its description (no model); it must be marked read before any test uses it: by the owner in the app, or (spec 19.144) by the agent with `read_kind_profile` under `write:confirm`, which shows the statements and a hash first and marks only that hash |
 | 3 Their goals | `suggest_test_goals`, `add_test_goal`, `list_test_goals`, `draft_goal_steps`, `confirm_test_goal` | Ideas stay unticked until picked; a test visitor writes a goal's steps (`draft_goal_steps`, which needs `write:setup` and `run:tests` and spends model money within the product's limits); a goal is a draft until it is confirmed (`confirm_test_goal`, which needs an owner-approved key with `write:confirm`, or the owner in the app) |
+| Managed setup | `register_managed_login`, `prepare_returning_owner` | Register a managed test login or prepare the first product and journey for a managed RevealWhy owner. Reopen after an uncertain save before trying again. |
 | 4 Test accounts | `ensure_journey_testers`, `make_tester`, `list_testers`, `add_test_account`, `set_sign_in_service` | `make_tester`: a RevealWhy address and an account RevealWhy makes, no password goes in or out. `set_sign_in_service`: names the one hosted sign-in address (such as Auth0) a proved test copy's sign-in passes through, the only place test passwords may be typed besides the copy. `add_test_account`: a login the agent already holds from the owner's secret store; the password goes in once, is sealed by the server and never comes out |
 | | `name_test_thing`, `list_test_things` | Things on a test copy that tests may use |
 | 5 Review and run | `plan_test` | The estimate: tries, minutes, money, screen sizes, visitors, the month's spending, every refusal. Gives a `plan_id` |

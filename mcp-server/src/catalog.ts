@@ -184,7 +184,13 @@ export function fenceUntrusted<T>(data: T, depth = 0): T {
   if (Array.isArray(data)) return data.map((v) => fenceUntrusted(v, depth + 1)) as unknown as T;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
-    if (UNTRUSTED_TREE_KEYS.has(k)) out[k] = fenceTree(v, depth + 1, null);
+    // A validated lifecycle enum must survive the final MCP serialization.
+    // Keep free-form expected outcomes (including those on findings) fenced.
+    if (k === "accountStage" && v && typeof v === "object" && !Array.isArray(v)
+        && "expected" in v && typeof v.expected === "string"
+        && ["signed_out","new","returning","at_limit","invited","shared","revoked"].includes(v.expected)) {
+      out[k] = { ...fenceUntrusted(v, depth + 1), expected: v.expected };
+    } else if (UNTRUSTED_TREE_KEYS.has(k)) out[k] = fenceTree(v, depth + 1, null);
     else if (UNTRUSTED_KEYS.has(k) && typeof v === "string" && v !== "") out[k] = untrusted(v);
     else if (ADDRESS_KEYS.has(k) && typeof v === "string" && isAddress(v)) out[k] = untrusted(v);
     else if (UNTRUSTED_KEYS.has(k) && Array.isArray(v) && v.every((x) => typeof x === "string")) out[k] = v.map((x) => untrusted(x));

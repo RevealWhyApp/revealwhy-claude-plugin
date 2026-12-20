@@ -25,7 +25,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.29.0";
+export const VERSION = "2.29.1";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -225,6 +225,9 @@ async function apiCall(
     return KEY_VIA === "sign_in"
       ? { ok: false, error: "RevealWhy no longer accepts the key this session got from sign_in (it was revoked or expired). Call sign_in to sign in again." }
       : { ok: false, error: "RevealWhy no longer accepts the key this session got from start_free (it was revoked or expired). Call start_free to connect again." };
+  }
+  if (res.status===403 && scope==="write:studies" && /lacks the required scope/.test(payload)) {
+    return {ok:false,error:"This connection cannot create participant studies or links. Keep the existing connection. Use sign_in with change_access=true and scopes=[\"write:studies\"] for the same product. After approval check sign_in_status. Do not retry a study already created."};
   }
   if (res.status === 403 && scope === "write:jobs" && method === "PUT" && path.endsWith("/jobs")) {
     return { ok:false, error:"RevealWhy denied this catalog change. Keep the draft locally. Check sign_in_status for permission to add and edit journeys. Saving results is a separate permission. Do not ask for a manual key. " + (KEY_SOURCE === "env" ? "This configured key cannot be replaced by sign_in. Use a session without the configured key for browser approval." : editHelp) };
@@ -875,6 +878,7 @@ async function runFlowTool(tool: FlowTool, args: Record<string, any>): Promise<T
   const restriction=env("WALK_POLICY");
   const ctx: FlowCtx = {
     connection,activity:history,
+    grantedScopes:receipt.api_key===API_KEY && receipt.project_id===projectId ? receipt.scopes : undefined,
     policy:!restriction||restriction==="automatic"?"automatic":restriction==="no_access_requests"?"no_access_requests":"inspect_only",
     requestAccess:async(site,stage,id)=>{
       if(KEY_SOURCE!=="start_free"||keyRejected||DEFAULT_PROJECT_ID!==projectId||receipt.project_id!==projectId||

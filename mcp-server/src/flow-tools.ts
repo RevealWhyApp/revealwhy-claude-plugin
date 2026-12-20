@@ -29,6 +29,7 @@ export interface FlowCtx {
    * the previewed list to save exactly it). Never shown as it is. Absent: `api`.
    */
   raw?: (path: string, method?: FlowMethod, body?: Record<string, unknown>) => Promise<ApiAnswer>;
+  grantedScopes?:readonly string[];
   staging?:boolean;
   activity?:(id:string)=>ReturnType<typeof import("./journey-activity.js").activity>;
   policy?: "automatic"|"inspect_only"|"no_access_requests";
@@ -563,6 +564,7 @@ const VERDICT_SAY: Record<string, string> = { done: "done", done_with_struggle: 
 const jobView = (j: any) => ({
   id: j?.id,
   role: j?.role,
+  account_stage: j?.account_stage,
   goal: untrusted(j?.goal ?? ""),
   done_when: Array.isArray(j?.done_when) ? j.done_when.map((x: unknown) => untrusted(x)) : [],
   ...(Array.isArray(j?.devices) ? { devices: j.devices } : {}),
@@ -605,6 +607,7 @@ const journeyId = z.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 const roleId = z.string().regex(/^[a-z0-9_-]{1,64}$/);
 const short = z.string().trim().min(1).max(120);
 const leg = z.object({
+  account_stage:z.enum(['signed_out','new','returning','at_limit','invited','shared','revoked']).optional().describe("Starting state. Use separate legs for a first visit and a return with saved data. Never assume a login proves that state."),
   id: journeyId, role: roleId, goal: z.string().trim().min(1).max(400),
   done_when: z.array(short).min(1).max(5), devices: z.array(walkDevice).min(1).max(3),
   chain: z.object({after:journeyId, gives:z.enum(["link","record","invite","text"]), what:short}).strict().optional()
@@ -640,8 +643,12 @@ export function nextSteps(walks:any[]){
       groups.set(block,group);
     }
   }
-  return {ready,waiting,actions:Array.from(groups,([reason,affected])=>({reason,affected:[...affected],
+  // Inspection may establish a missing prerequisite. It never grants writes or substitutes for a handover.
+  const inspectionOnly=walks.filter(w=>w.state==="blocked" && w.blocks?.length===1 && w.blocks[0]==="live_read_only" && !w.after)
+    .map(w=>w.id+"/"+w.device);
+  return {ready,waiting,...(inspectionOnly.length?{inspectionOnly}:{}),actions:Array.from(groups,([reason,affected])=>({reason,affected:[...affected],
     next:reason==="read_only"||reason==="staging_access"?"Keep the connection. Request access only for an explicitly requested run.":
+    reason==="live_read_only"?"For variants listed in inspectionOnly, use walk_journey with inspectOnly=true to verify visible prerequisites. Do not retry sign-in for write access or claim a change was completed.":
     reason==="account_busy"?"Wait for the current walk to finish. Recheck with the same account.":
     reason==="fixture_required"?"The starting record is unverified. Check the existing test item before creating anything. This is not a product failure.":
     reason==="pending_handover"?"Wait for the same item to reach the next role.":
@@ -759,7 +766,7 @@ const work: FlowTool[] = [
         const routes=check?.routes??[];
         const devices:string[]=job.devices??["computer"];
         const paths=pathHistory(j.checks,version,devices);
-        legs.push({id,link,role:untrusted(job.role),goal:untrusted(job.goal),after:job.chain?.after,
+        legs.push({id,link,account_stage:job.account_stage,role:untrusted(job.role),goal:untrusted(job.goal),after:job.chain?.after,
           transfer:job.chain?.what?untrusted(job.chain.what):undefined,next:children.get(id)??[],
           evidence:!check?"not checked":current?"current catalog":"historical only",
           missingDevices:devices.filter(device=>!paths.some(v=>v.device===device)),
@@ -781,6 +788,62 @@ const work: FlowTool[] = [
     }
   },
 
+  {
+    name:"prepare_returning_owner",title:"Prepare the managed owner’s first demo product",scope:"write:setup",write:true,
+    input:{id:journeyId,version:z.number().int().positive(),device:walkDevice,firstJourney:z.object({
+      role:z.string().trim().min(1).max(50),goal:z.string().trim().min(1).max(180),criterion:z.string().trim().min(1).max(180)
+    }).strict().optional()},
+    description:"Only for RevealWhy's own configured test workspace. Prepare a returning owner through the normal website form if their product list is empty. Use firstJourney separately to fill the first journey form on the existing owned demo when the list is empty. Requires write:jobs. No arbitrary websites. Check the returned screen and reopen in a fresh walk. This is setup only.",
+    run:async(a,c)=>{
+      if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
+      const run=async(setup:boolean)=>{
+        const session=randomUUID();
+        const request=(step:Record<string,string>)=>(c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{
+          site:"https://my.revealwhy.com",version:a.version,id:a.id,device:a.device,session,...(setup?{ownerSetup:a.firstJourney?"first_journey":true}:{}),step
+        });
+        const steps:Record<string,string>[]=[{action:"start"},{action:"click",name:"Sign in"},{action:"signin"}];
+        if(setup && a.firstJourney)steps.push({action:"click",name:"New journey"},
+          {action:"type",label:"Who is doing this?",text:a.firstJourney.role},
+          {action:"type",label:"What do they want to do?",text:a.firstJourney.goal},
+          {action:"type",label:"How will you know it worked?",text:a.firstJourney.criterion},
+          {action:"click",name:"Save 1 journey"});
+        else if(setup)steps.push({action:"click",name:"Add your first product"},
+          {action:"type",label:"Address of your live site",text:"https://my.revealwhy.com"},
+          {action:"click",name:"Add this website"});
+        let image:string|undefined,at=0;
+        try{
+          for(const step of steps){
+            const r=await request(step).catch(()=>null);
+            if(!r?.ok || typeof r.data?.image!=="string" || !r.data.image.startsWith("iVBORw0KGgo"))
+              return {at,image,error:r && !r.ok?r.error:"No confirmed screen"};
+            image=r.data.image;
+            if(step.action==="signin"&&!r.data.signedIn)return {at,image,error:"Sign-in not confirmed"};
+            ++at;
+          }
+          return {at,image};
+        }finally{await request({action:"stop"}).catch(()=>undefined)}
+      };
+      const first=await run(true);
+      if(first.at<(a.firstJourney?7:5))return {text:json({setup:first.at===3&&!a.firstJourney?"inspect_existing":"incomplete",at:first.at,error:first.error,
+        verified:false,next:a.firstJourney?"Inspect the form and the existing catalog. Do not retry a submission.":"Inspect the screen. If a product already exists, reuse it."}),image:first.image};
+      // A refused background request may follow a successful submission. Never replay it.
+      const fresh=await run(false);
+      return {text:json({setup:fresh.error?"reopen_failed":"inspect_reopened_product",verified:false,
+        submissionError:first.error,reopenError:fresh.error,next:"Check the product in this fresh session. Do not resubmit the form."}),image:fresh.image};
+    }
+  },
+  {
+    name:"register_managed_login",title:"Register a managed test login",scope:"write:accounts",write:true,
+    input:{confirm_email:z.boolean().optional(),id:journeyId,site:z.literal("https://my.revealwhy.com"),version:z.number().int().positive(),device:z.enum(["computer","phone","tablet"])},
+    description:"Only for RevealWhy's configured self-test product. Register a newly provisioned managed login once for the exact journey role. Use confirm_email=true separately after registration to open the managed confirmation email. Skip guest and invitation flows. Never retry an uncertain submission. Verify actual sign-in separately.",
+    run:async(a,c)=>{
+      if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{id:a.id,site:a.site,version:a.version,device:a.device,session:randomUUID(),step:{action:a.confirm_email?"confirm_managed":"register_managed"}});
+      if(!r.ok)return bad(r.error);
+      const state=z.enum(["confirmation_clicked","confirmation_screen_verified","confirmation_unknown","confirmation_opened","confirmation_refused","no_confirmation_link","no_verification_mail","ambiguous_message","registered_unverified","already_exists_unverified","identity_mismatch","registration_refused","rate_limited","password_policy"]).safeParse(r.data?.registration);
+      return ok(json({registration:state.success?state.data:"registration_unknown",signedIn:false,next:"Verify sign-in separately. Never repeat an uncertain signup."}));
+    }
+  },
   {
     name:"ensure_journey_testers",title:"Prepare the test logins for a saved journey",scope:"write:accounts",write:true,
     input:{id:journeyId,site:z.string().url(),version:z.number().int().positive(),
@@ -848,15 +911,31 @@ const work: FlowTool[] = [
       const home=appUrl()+"/p/"+enc(c.projectId);
       return ok(json({version,site:a.site,canRun:r.data.canRun,started:false,policy:c.policy??"automatic",
         incoming:r.data.incoming,scope:r.data.scope,guidance:r.data.guidance,rolePlan:r.data.rolePlan,capabilities:r.data.capabilities,coordination:nextSteps(r.data.walks),plan:home+"/journeys/"+enc(a.id),setup:home+"/setup/site",
-        walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,accounts:w.accounts,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
+        walks:r.data.walks.map((w:any)=>({id:w.id,role:w.role,accountStage:w.accountStage,accounts:w.accounts,device:w.device,after:w.after,receivers:w.receivers,required:w.required,state:w.state,blocks:w.blocks,next:w.next})),
         nextOffset:r.data.nextOffset}));
     }
   },
   {
     name:"review_journey",title:"Explain the latest saved check and compare equivalent attempts",scope:"read:job_check",write:false,
-    input:{id:journeyId,check:z.string().regex(/^ji_[a-f0-9]{24}$/).optional().describe("Exact saved import ID. Use the same ID for every page."),draftDevice:z.enum(["computer","phone","tablet"]).optional(),offset:z.number().int().nonnegative().optional()},
-    description:"After saving, set check to the returned import ID. Never substitute a newer check. Give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
+    input:{link:z.string().url().max(1000).optional(),id:journeyId.optional(),check:z.string().regex(/^ji_[a-f0-9]{24}$/).optional().describe("Exact saved import ID. Use the same ID for every page."),draftDevice:z.enum(["computer","phone","tablet"]).optional(),offset:z.number().int().nonnegative().optional()},
+    description:"Pass either a private team link copied from Studio or a saved journey id. A report link pins that exact check. After saving, set check to the returned import ID. Never substitute a newer check. Give the owner the observation, step, proposed change and Watch explanation link. These are narrated evidence summaries, not recordings. Never call a ticket closure a verified fix. Use the returned finding keys with journey_notion or journey_github after an explicit request.",
     run:async(a,c)=>{
+      if(a.link!==undefined){
+        const u=new URL(a.link);
+        const home="/p/"+enc(c.projectId);
+        const suffix=u.pathname.slice(home.length);
+        const report=/^\/connected\/(ji_[0-9a-f]{24})$/.exec(suffix);
+        const legacy=/^\/connected\/(ji_[0-9a-f]{24})\/jobs\/([A-Za-z0-9_-]{1,16})$/.exec(suffix);
+        const id=legacy?.[2]??u.searchParams.get("journey");
+        const check=legacy?.[1]??report?.[1];
+        if(u.origin!==new URL(appUrl()).origin || u.username || u.password || u.hash ||
+          !u.pathname.startsWith(home) || (suffix!=="" && !report && !legacy) ||
+          [...u.searchParams].length!==(legacy?0:1) || !journeyId.safeParse(id).success ||
+          (a.id!==undefined && a.id!==id) || (a.check!==undefined && a.check!==check))
+          return bad("Use a journey or report link for this connected product. Do not mix different checks.");
+        a={...a,id,check};
+      }
+      if(!journeyId.safeParse(a.id).success)return bad("Provide a saved journey ID or its team link.");
       const call=c.raw??c.api;
       const r=await call(p(c.projectId)+"/jobs/journeys/"+enc(a.id));
       if(!r.ok)return bad(r.error);
@@ -869,7 +948,7 @@ const work: FlowTool[] = [
       const draft=c.activity?.(a.id).latestDraft(a.draftDevice);
       if(!latest)return ok(json({link,draft,checked:false,next:draft?"No published result. Review local activity and verify the last action before continuing. Never repeat an unconfirmed submission.":"Use prepare_journey. No observed results yet."}));
       const routes=latest.routes.map((v:any)=>{
-        const earlier=latest.list_version && v.by && v.device && v.route && history.slice(1).find((x:any)=>
+        const earlier=latest.list_version && v.by && v.by!=="unknown" && v.device && v.device!=="unknown" && v.route && history.slice(1).find((x:any)=>
           x.source===latest.source && x.source_ref!==latest.source_ref && x.list_version===latest.list_version &&
           x.routes.filter((u:any)=>u.by===v.by&&u.device===v.device&&u.route===v.route).length===1);
         const before=earlier && earlier.routes.find((u:any)=>u.by===v.by&&u.device===v.device&&u.route===v.route);
@@ -879,7 +958,7 @@ const work: FlowTool[] = [
       // Compare observations across visitor types only within the same definition.
       // This is context, never a baseline for deciding that a fix held.
       const contrasts=routes.map((v:any)=>{
-        if(!latest.list_version||!v.device||!v.route||!v.by||v.by==="unknown")return [];
+        if(!latest.list_version||!v.device||v.device==="unknown"||!v.route||!v.by||v.by==="unknown")return [];
         const seen=new Set<string>();
         return history.flatMap((x:any)=>x.list_version!==latest.list_version?[]:x.routes.flatMap((u:any)=>{
           if(!["participant","session","agent","simulation"].includes(u.by)||u.by===v.by||
@@ -896,7 +975,7 @@ const work: FlowTool[] = [
       const offset=a.offset??0;
       const issues=imp.data.findings.filter((f:any)=>f.job_id===a.id&&f.status==="open"&&
         j.links.some((l:any)=>l.kind==="finding"&&l.status==="open"&&l.ref===f.key&&l.last_check===latest.source_ref));
-      return ok(json({...summary,report:appUrl()+"/p/"+enc(c.projectId)+"/connected/"+enc(latest.source_ref),findingScope:"Currently open issues still linked to this check. Use report for the original observations.",total:issues.length,nextOffset:offset+5<issues.length?offset+5:null,
+      return ok(json({...summary,report:appUrl()+"/p/"+enc(c.projectId)+"/connected/"+enc(latest.source_ref)+"?journey="+enc(a.id),findingScope:"Currently open issues still linked to this check. Use report for the original observations.",total:issues.length,nextOffset:offset+5<issues.length?offset+5:null,
         issues:issues.slice(offset,offset+5).map((f:any)=>({key:f.key,step:f.step,by:f.attempt?.by,device:f.attempt?.device,route:f.attempt?.route,observation:untrusted(f.text),change:untrusted(f.change??""),
           evidence:f.picture?"saved screen":"text only",ticket:f.ticket?.status,
           explanation:link+"?episode="+enc(f.key)+"&check="+enc(latest.source_ref)}))}));
@@ -936,38 +1015,51 @@ const work: FlowTool[] = [
         ]
       } : undefined;
       return ok(json({discovery,hostedBrowser:c.staging?stagingBrowser:hostedBrowser,version:r.data.version,count:matches.length,nextOffset:matches.length>offset+20?offset+20:null,
-        journeys:matches.slice(offset,offset+20).map((j:any)=>({id:j.id,link:link(j.id),role:j.role,goal:untrusted(j.goal),devices:j.devices??["computer"],after:j.chain?.after}))}));
+        journeys:matches.slice(offset,offset+20).map((j:any)=>({id:j.id,link:link(j.id),role:j.role,goal:untrusted(j.goal),account_stage:j.account_stage,devices:j.devices??["computer"],after:j.chain?.after}))}));
     }
   },
   {
     name:"plan_journey",title:"Add a situation or a chain to the existing catalog",scope:"write:jobs",write:true,
-    input:{roles:z.array(z.object({id:roleId,who:z.string().trim().min(1).max(200)}).strict()).max(20).optional(),legs:z.array(leg).min(1).max(20)},
-    description:"Translate the user's situation into role goals and observable success. Preview additions only. Use chain.after to reference a prior leg with the same object. Supply only new roles. Save with import_jobs(preview_id, confirm:true) after approval. No replacement of existing journeys.",
+    input:{roles:z.array(z.object({id:roleId,who:z.string().trim().min(1).max(200)}).strict()).max(20).optional(),legs:z.array(leg).max(20),
+      stages:z.array(z.object({id:journeyId,account_stage:leg.shape.account_stage.unwrap()}).strict()).min(1).max(500).optional(),
+      version:z.number().int().positive().optional()},
+    description:"Translate the user's situation into role goals and observable success. For existing journeys use stages with the current version and legs=[] to preview just the account stages. Use chain.after to reference a prior leg with the same object. Supply only new roles. Save with import_jobs(preview_id, confirm:true) after approval. No replacement of existing journeys.",
     run:async(a,c)=>{
       const r=await (c.raw??c.api)(p(c.projectId)+"/jobs");
       if(!r.ok)return bad(r.error);
       const roles=[...(r.data.roles??[])], prior=[...(r.data.jobs??[])];
+      if (!a.legs.length && !a.stages?.length) return bad("Supply a journey or a starting state.");
+      if (a.stages?.length) {
+        if (!a.version || a.version!==r.data.version) return bad("Refresh the journey list before assigning starting states.");
+        const seen=new Set<string>();
+        for (const change of a.stages) {
+          const index=prior.findIndex(job=>job.id===change.id && !job.archived);
+          if(index<0 || seen.has(change.id))return bad("Use each active journey ID once.");
+          seen.add(change.id);
+          prior[index]={...prior[index],account_stage:change.account_stage};
+        }
+      }
       for(const role of a.roles??[]){
         if(roles.some(x=>x.id===role.id))return bad("Role already exists. Reuse its ID and omit its definition.");
         roles.push(role);
       }
       for(const j of a.legs){
         if(!roles.some(x=>x.id===j.role))return bad("Define the missing role first.");
-        if(prior.some(x=>x.id===j.id || (x.role===j.role && x.goal.trim().toLowerCase()===j.goal.toLowerCase())))return bad("ID or goal already exists. Use find_journeys.");
+        if(prior.some(x=>x.id===j.id || (x.role===j.role && x.account_stage===j.account_stage && x.goal.trim().toLowerCase()===j.goal.toLowerCase())))return bad("ID or goal already exists. Use find_journeys.");
         if(j.chain&&!prior.some(x=>x.id===j.chain.after))return bad("Add the sending leg before its receiver.");
         prior.push({...j,source:"drafted"});
       }
       const id="jl_"+randomBytes(9).toString("hex");
       for(const [key,h] of heldJobLists) if(c.now()-h.readAt>JOB_LIST_HOLD_MS) heldJobLists.delete(key);
       heldJobLists.set(id,{id,projectId:c.projectId,readAt:c.now(),baseVersion:r.data.version??null,list:{schema:"job-list/1",roles,jobs:prior},source:"drafted"});
-      return ok(json({preview_id:id,saved:false,addedRoles:(a.roles??[]).map((r:any)=>({id:r.id,who:untrusted(r.who)})),added:a.legs.map(jobView),total:prior.length,next:"Review and confirm this addition before saving."}));
+      return ok(json({preview_id:id,saved:false,addedRoles:(a.roles??[]).map((r:any)=>({id:r.id,who:untrusted(r.who)})),added:a.legs.map(jobView),stages:a.stages,total:prior.length,next:"Review and confirm this addition before saving."}));
     }
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
     input:{fixtureRef:z.string().min(1).max(256).optional(),transfer:transferInput,handTo:journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),complete:z.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
-        z.object({action:z.enum(["start","look","signin","wait","back","stop"])}).strict(),
+        z.object({action:z.enum(["start","look","signin","wait","back","reopen","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
         z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"])}).strict(),
         z.object({action:z.literal("recipient"),label:short,role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional()}).strict(),
@@ -1025,11 +1117,19 @@ const work: FlowTool[] = [
         }
         if(row.required.includes("write")&&!staging)return bad("This goal needs a staging walk. Use complete on start for a requested full test, or inspectOnly for separate read-only inspection.");
       }
-      const session=a.step.action==="start"?randomUUID():a.session;
+      let session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
       const payload={...(staging?{staging:true}:{}),...(a.transfer?{transfer:a.transfer}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true};
       const walk=(step:typeof a.step)=>(c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...payload,step});
       let r=await walk(a.step);
+      // The runner closes a missing initial frame before replying. A fresh
+      // inspection can restart once. Never replay a login, click or transfer.
+      const restarted = !r.ok && start && !staging && !delivery && !a.transfer &&
+        /\(walk_frame_missing\)$/.test(r.error);
+      if (restarted) {
+        payload.session=session=randomUUID();
+        r=await walk(a.step);
+      }
       let recovery:string|undefined;
       if(!r.ok && old && !stop && !start && /\((walk_timeout|walk_driver_error|walk_frame_missing|walk_action_refused|step_refused)\)$/.test(r.error)){
         const current=await walk({action:"look"});
@@ -1042,9 +1142,9 @@ const work: FlowTool[] = [
         !r.ok?"uncertain":recovery?"uncertain":stop?"closed":inspection||a.inspectOnly?"inspection":"observed");
       const signInHint="Use signin on the sign-in form. If only a Sign in button is visible, open it first, inspect the next screen and use signin on the trusted form. Never type credentials into chat.";
       if (!r.ok) {
-        if(a.step.action==="signin")return bad(r.error+" "+signInHint);
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc(c.projectId) + "/setup/accounts). Do not request another plugin key.");
+        if(a.step.action==="signin" && /\((step_refused|walk_action_refused)\)$/.test(r.error))return bad(r.error+" "+signInHint);
         const uncertain = a.step.action === "start" && /within 60 s|walk_unavailable|invalid_frame|runner_unavailable/.test(r.error);
         return bad(r.error + (uncertain ? " Use this session for stop only: " + session : ""));
       }
@@ -1070,12 +1170,12 @@ const work: FlowTool[] = [
       const handover=outgoing?{reference:outgoing.reference,nextRoles:outgoing.edges.map(({to,role,gives})=>({to,role,gives})),
         instruction:"Keep this unique test reference on the same test item. Include it in test messages where supported. On observed submission stop with handTo. Never change real records."}:undefined;
       return {text:json({recovery,draftSaved,fixture:start&&a.fixtureRef?"Check that the approved item and starting state match on screen before acting.":undefined,inspection:inspection?"Read-only exploration. Identify any required changes before a separate execution. Never report a write as completed.":undefined,
-        signInHint:start||(a.step.action==="signin"&&!r.data.signedIn)?signInHint:undefined,handover,incoming,hostedBrowser:r.data.mode==="staging"?{...stagingBrowser,guidance:"Approved staging session. Use only role-bound recipients. Verify receipt separately."}:hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
+        initialFrameRetried:restarted||undefined,signInHint:start||(a.step.action==="signin"&&!r.data.signedIn)?signInHint:undefined,handover,incoming,hostedBrowser:r.data.mode==="staging"?{...stagingBrowser,guidance:"Approved staging session. Use only role-bound recipients. Verify receipt separately."}:hostedBrowser,session,step:r.data.step,sessionSignal:r.data.signedIn===true,warning:a.step.action==="signin"&&!r.data.signedIn?"Sign-in was not confirmed. Stop and review the screen.":undefined}),image};
     }
   },
   {
     name:"create_journey_study",title:"Prepare a user test for friends or customers",scope:"write:studies",write:true,
-    input:{id:journeyId,version:z.number().int().positive(),start_url:z.string().url(),count:z.number().int().min(1).max(100),audience:z.enum(["general_public","customers","employees","students"]),confirm:z.boolean()},
+    input:{id:journeyId,version:z.number().int().positive(),start_url:z.string().url(),participantTask:z.string().trim().min(3).max(500).optional().describe("Goal for the participant when the saved journey describes the organizer. Omit steps, test credentials and success criteria."),count:z.number().int().min(1).max(100),audience:z.enum(["general_public","customers","employees","students"]),confirm:z.boolean()},
     description:"Create a camera-off, strictly masked participant study from one saved goal with individual links. Confirm the audience, site and number of links. Never send invitations. Requires read:job_check and write:studies. Participant consent and recorder setup are still needed.",
     run:async(a,c)=>{
       const get=c.raw??c.api;
@@ -1087,9 +1187,22 @@ const work: FlowTool[] = [
       if(!r.ok)return bad(r.error);
       const j=r.data.jobs?.find((x:any)=>x.id===a.id&&!x.archived);
       if(!j||r.data.version!==a.version)return bad("Refresh the saved journey first.");
-      const body={name:("["+j.id+" v"+a.version+"] "+j.goal).slice(0,120),taskText:j.goal,startUrl:url.href,maskMode:"strict",camera:"off",audience:a.audience};
-      if(!a.confirm)return ok(json({preview:untrusted(json(body)),links:a.count,created:false}));
+      const body={name:("["+j.id+" v"+a.version+"] "+j.goal).slice(0,120),taskText:a.participantTask??j.goal,startUrl:url.href,maskMode:"strict",camera:"off",audience:a.audience};
+      if(!a.confirm)return ok(json({preview:untrusted(json(body)),links:a.count,created:false,
+        studyAccess: c.grantedScopes?.includes("write:studies") ? "listed" : c.grantedScopes ? "not_listed" : "unknown",
+        ...(c.grantedScopes && !c.grantedScopes.includes("write:studies") ? {
+          next:"Participant studies are not listed for this connection. Check sign_in_status before creation. Keep the same product and key."
+        } : {})}));
       const root=p(c.projectId)+"/studies";
+      const existing=await get(root);
+      if(existing.ok && existing.data?.linksEnabled===false)
+        return bad("Participant links are disabled for this service. No study created. Keep this connection.");
+      if(existing.ok && Array.isArray(existing.data?.studies)){
+        const prior=existing.data.studies.find((s:any)=>s.name===body.name && s.startUrl===body.startUrl &&
+          s.taskText===body.taskText && s.audience===body.audience && s.camera==="off" && s.maskMode==="strict");
+        if(prior?.id)return ok(json({studyId:prior.id,created:false,sent:false,existing:true,
+          next:"Use this study. Check existing invitations before issuing more links."}));
+      }
       const made=await get(root,"POST",body);
       if(!made.ok)return bad(made.error);
       const id=made.data.id;

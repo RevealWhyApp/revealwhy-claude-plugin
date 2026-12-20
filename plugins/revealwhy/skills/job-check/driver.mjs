@@ -23,7 +23,7 @@
  */
 import { identityReturn } from './identity-return.mjs';
 import { labelIncompleteFrame } from './read-only-frame.mjs';
-import { permitsApiRead } from './read-api.mjs';
+import { permitsApiRead, ownerSetupRequest, ownedDemo, firstJourneyRequest } from './read-api.mjs';
 import { meaningMonitor } from './meaning.mjs';
 const reviewMeaning = meaningMonitor();
 import http from 'node:http';
@@ -3752,10 +3752,20 @@ const ROUTE_HANDLER = async (route) => {
     refuse('request', START.origin, 'The browser could not check a request. Stop this walk.', true);
   }
 };
+let setupSent = false, demoProduct;
 async function guardedRoute(route) {
   if (env.JC_PRIVATE_WALK === '1') {
     const request = route.request();
     const u = new URL(request.url());
+    if (!setupSent && ['1','first_journey'].includes(env.JC_OWNER_SETUP) && u.origin === readApi &&
+        request.frame() === page.mainFrame() && !request.redirectedFrom() &&
+        (env.JC_OWNER_SETUP === '1' ? ownerSetupRequest(request, new URL(page.url()).origin)
+          : firstJourneyRequest(request, new URL(page.url()).origin, demoProduct))) {
+      if (request.method() !== 'OPTIONS') setupSent = true;
+      const response = await route.fetch({maxRedirects:0, timeout:18000});
+      if (response.status() >= 300 && response.status() < 400) return route.abort('blockedbyclient');
+      return route.fulfill({response});
+    }
     if (u.origin === readApi && (!permitsApiRead(u, request.method(), request.resourceType(), request.headers()) || holdsSecret(u.href))) {
       if (!['GET','HEAD','OPTIONS'].includes(request.method())) {
         // Never send the write. A companion request during dashboard bootstrap
@@ -4106,6 +4116,11 @@ async function guardedRoute(route) {
 await context.route('**/*', ROUTE_HANDLER);
 // the product's other answers: a marked cookie rotating or set elsewhere, and "who am I" answers naming another account
 const CONTEXT_RESPONSE = async (r) => {
+  if (env.JC_OWNER_SETUP === 'first_journey' && r.url() === readApi + '/api/products' &&
+      r.request().method() === 'GET' && r.status() === 200) {
+    demoProduct = undefined;
+    try { demoProduct = ownedDemo((await r.json()).products); } catch {}
+  }
   if (!SESSION.active && !SESSION.inSignIn) return;
   try {
     const rq = r.request();
@@ -4617,9 +4632,30 @@ function measuredSummary() {
 }
 
 let viewScrollY = null; // K7h: where the page was scrolled when the visitor last saw it
+// An empty app shell can be stable while the first bundle is still loading.
+// Wait for visible content without replaying navigation, form submissions or guest links.
+export async function firstScreenReady(tab, timeout = 4500) {
+  const ready = await tab.waitForFunction(() => {
+    if (!document.body) return false;
+    if (document.body.innerText.trim()) return true;
+    return Array.from(document.querySelectorAll('input,button,textarea,select,iframe,canvas,svg,video,img,object,body,body *'))
+      .some(el => {
+        if (!(el.shadowRoot || el.matches('input,button,textarea,select,iframe,canvas,svg,video,img,object') ||
+              getComputedStyle(el).backgroundImage !== 'none')) return false;
+        const box = el.getBoundingClientRect();
+        return box.width > 1 && box.height > 1 && getComputedStyle(el).visibility !== 'hidden';
+      });
+  }, undefined, {timeout, polling: 250}).catch(() => null);
+  if (!ready) return false;
+  await ready.dispose().catch(() => undefined);
+  return true;
+}
 async function view(what) {
   stage('settle');
   await settle();
+  if (hosted && what === 'start' && !(await firstScreenReady(page))) {
+    return { error: 'Empty first screen' };
+  }
   stage('frame');
   n += 1;
   const shot = path.join(OUT, `${String(n).padStart(3, '0')}.png`);
@@ -5544,6 +5580,21 @@ async function act(a) {
       await page.mouse.move(at[0], at[1]);
       await page.mouse.wheel(dx * Math.round(vp.width * 0.7), dy * Math.round(vp.height * 0.7));
       return view(`${a.action} ${dir}`);
+    }
+    case 'reopen': {
+      // Check the current permalink as a fresh GET. Never replay a form POST,
+      // navigate to a caller-supplied address or reuse a sign-in callback.
+      const here = new URL(page.url());
+      if (here.origin !== START.origin || here.username || here.password || here.hash ||
+          holdsSecret(here.href) || [...here.searchParams.keys()].some(k =>
+            /code|state|token|key|secret|password|ticket|signature|session|assertion/i.test(k)))
+        return { refused: 'Open a regular product page first.' };
+      try {
+        await page.goto(here.href, { waitUntil: 'domcontentloaded', timeout: 25000 });
+      } catch {
+        return { refused: 'Could not reopen the current page.' };
+      }
+      return view('reopen');
     }
     case 'back':
       await page.goBack({ timeout: 15000 }).catch(() => undefined);
