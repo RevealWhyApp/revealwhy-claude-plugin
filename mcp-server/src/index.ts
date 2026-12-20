@@ -24,7 +24,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.27.0";
+export const VERSION = "2.27.1";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -136,7 +136,7 @@ function explainHttpError(status: number, body: string, scope: string, retryAfte
   // or a route that takes only such a key (code not_owner_granted) or one holding every permission it needs
   // (insufficient_scope): never send the agent to Keys for it, where the key it is told to make is refused again.
   if (status === 403 && (AGENT_KEY_ONLY_SCOPES.has(scope) || json?.code === "not_owner_granted" || json?.code === "insufficient_scope"))
-    return `Access denied (403: ${detail}). This needs a key for a coding agent that the owner allowed to do this: an owner makes one in RevealWhy → your product → Settings → Coding agents.`;
+    return `Access denied (403: ${detail}). Keep the current connection. Check sign_in_status for this product and use Settings → Coding agents to review only the missing permission. Do not create a second key.`;
   if (status === 403)
     return `Access denied (403: ${detail}). The key must belong to this project and carry the "${scope}" scope — create one under your product's Keys (https://my.revealwhy.com/p/<product id>/keys).`;
   if (status === 404) return `Not found (404: ${detail}). Check the project ID and any IDs passed to this tool.`;

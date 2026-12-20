@@ -7269,7 +7269,64 @@ function activity(root, scope, id, now = Date.now()) {
       scope: "This local connection and journey. Counts MCP approval requests, not questions asked separately by the assistant. Browser stops are not verdicts."
     };
   }
-  return { record: record2, report: report2 };
+  const actions = ["start", "stop", "click", "type", "recipient", "signin", "scroll", "look", "wait", "back"];
+  const outcomes = ["observed", "uncertain", "refused", "inspection", "closed"];
+  function readDraft(path) {
+    try {
+      const d = JSON.parse(readFileSync(path, "utf8"));
+      if (!Number.isSafeInteger(d.version) || !["computer", "phone", "tablet"].includes(d.device) || !Array.isArray(d.steps) || !d.steps.length || d.steps.length > 128) return;
+      const steps = [];
+      for (const s of d.steps) {
+        if (!actions.includes(s.action) || !outcomes.includes(s.outcome) || !Number.isSafeInteger(s.at) || s.at > now) return;
+        steps.push({ action: s.action, outcome: s.outcome, at: s.at });
+      }
+      return { version: d.version, device: d.device, steps };
+    } catch {
+      return;
+    }
+  }
+  function step(token, version2, device, action, outcome) {
+    if (!actions.includes(action) || !outcomes.includes(outcome)) return false;
+    try {
+      mkdirSync(dir, { recursive: true, mode: 448 });
+      const file = join(dir, journey + "-" + digest(["walk", token]) + ".draft");
+      const d = readDraft(file) ?? { version: version2, device, steps: [] };
+      if (d.version !== version2 || d.device !== device) return false;
+      d.steps.push({ action, outcome, at: now });
+      d.steps = d.steps.slice(-128);
+      const tmp = join(dir, randomUUID() + ".tmp");
+      writeFileSync(tmp, JSON.stringify(d), { flag: "wx", mode: 384 });
+      renameSync(tmp, file);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  function latestDraft() {
+    let latest;
+    try {
+      for (const file of readdirSync(dir)) {
+        if (!/^[a-f0-9]{64}-[a-f0-9]{64}\.draft$/.test(file)) continue;
+        const path = join(dir, file), d = readDraft(path);
+        if (!d) continue;
+        const at = d.steps[d.steps.length - 1].at;
+        if (now - at >= 30 * day) {
+          unlinkSync(path);
+          continue;
+        }
+        if (file.startsWith(journey + "-") && (!latest || at > latest.steps[latest.steps.length - 1].at)) latest = d;
+      }
+    } catch {
+      return;
+    }
+    if (!latest) return;
+    return {
+      ...latest,
+      status: latest.steps.at(-1)?.action === "stop" ? "closed" : "unfinished",
+      scope: "Local activity only. No verdict. Review the observed steps and confirm findings against evidence before publishing."
+    };
+  }
+  return { record: record2, report: report2, step, latestDraft };
 }
 
 // src/index.ts
@@ -23444,7 +23501,8 @@ var work = [
       if (!r.ok) return bad(r.error);
       const j = r.data, latest = j.checks[0], link = appUrl() + "/p/" + enc2(c.projectId) + "/journeys/" + enc2(a.id);
       if (j.key !== a.id) return bad("Journey mismatch.");
-      if (!latest) return ok(json({ link, checked: false, next: "Use prepare_journey. No observed results yet." }));
+      const draft = c.activity?.(a.id).latestDraft();
+      if (!latest) return ok(json({ link, draft, checked: false, next: "Use prepare_journey. No observed results yet." }));
       const routes = latest.routes.map((v) => {
         const earlier = latest.list_version && v.by && v.device && v.route && j.checks.slice(1).find((x) => x.source === latest.source && x.source_ref !== latest.source_ref && x.list_version === latest.list_version && x.routes.filter((u) => u.by === v.by && u.device === v.device && u.route === v.route).length === 1);
         const before = earlier && earlier.routes.find((u) => u.by === v.by && u.device === v.device && u.route === v.route);
@@ -23466,7 +23524,7 @@ var work = [
           return [{ by: u.by, at: x.checked_at, outcome: u.verdict, check: x.source_ref }];
         }));
       });
-      const summary = { link, at: latest.checked_at, check: latest.source_ref, role: j.role, version: latest.list_version, routes: routes.map((v, i) => ({ ...v, otherVisitors: contrasts[i] })) };
+      const summary = { link, draft, at: latest.checked_at, check: latest.source_ref, role: j.role, version: latest.list_version, routes: routes.map((v, i) => ({ ...v, otherVisitors: contrasts[i] })) };
       if (latest.source !== "plugin") return ok(json(summary));
       const imp = await call(p(c.projectId) + "/job-imports/" + enc2(latest.source_ref));
       if (!imp.ok) return bad(imp.error);
@@ -23581,6 +23639,7 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
+      fixtureRef: external_exports.string().min(1).max(256).optional(),
       transfer: transferInput,
       handTo: journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),
       complete: external_exports.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),
@@ -23610,6 +23669,7 @@ var work = [
       if (a.transfer && (!start || !a.complete)) return bad("Pass the transfer only at the start of the complete receiving walk.");
       if (a.handTo && !stop) return bad("Only hand over when stopping the sender.");
       let incoming;
+      let inspection = false;
       if (old && old.binding !== binding) return bad("This browser belongs to another walk. Use the original walk details.");
       if (!start && !old && !stop && c.policy === "inspect_only") return bad("Start an inspection in this session first.");
       if (a.complete && (!start || a.inspectOnly || a.publicOnly)) return bad("Complete mode requires a signed-in test start.");
@@ -23630,7 +23690,8 @@ var work = [
           site: a.site,
           version: a.version,
           publicOnly: a.publicOnly === true,
-          needs: a.requiresDelivery ? ["delivery"] : a.requiresSiteWrite ? ["write"] : []
+          fixtureRef: a.fixtureRef,
+          needs: [...a.fixtureRef ? ["fixture"] : [], ...a.requiresDelivery ? ["delivery"] : a.requiresSiteWrite ? ["write"] : []]
         });
         if (!plan.ok) return bad(plan.error);
         const row = plan.data?.walks?.find((w) => w.id === a.id && w.device === a.device);
@@ -23643,7 +23704,8 @@ var work = [
         const blocks = row.blocks ?? [];
         delivery = delivery || !!(a.complete && row.required?.includes("delivery"));
         staging = staging || !!a.transfer || !!(a.complete && row.required?.includes("write"));
-        if (row.state !== "ready_to_start") {
+        inspection = blocks.length === 1 && blocks[0] === "review" && !staging && !delivery && !a.transfer;
+        if (!inspection && row.state !== "ready_to_start") {
           if (a.complete && blocks.length && blocks.every((b) => b === "read_only" || b === "staging_access") && c.requestAccess) {
             if (c.policy === "no_access_requests") return policyStop(c.policy);
             return c.requestAccess(a.site, staging, a.id);
@@ -23667,7 +23729,16 @@ var work = [
           r = current;
         }
       }
+      const draftSaved = (old || start) && stats?.step(
+        session,
+        a.version,
+        a.device,
+        a.step.action,
+        !r.ok ? "uncertain" : recovery ? "uncertain" : stop ? "closed" : inspection || a.inspectOnly ? "inspection" : "observed"
+      );
+      const signInHint = "Use signin on the sign-in form. If only a Sign in button is visible, open it first, inspect the next screen and use signin on the trusted form. Never type credentials into chat.";
       if (!r.ok) {
+        if (a.step.action === "signin") return bad(r.error + " " + signInHint);
         const account = /\((needs_test_account|test_account_(rejected|not_signed_in|not_for_agents|frozen|not_supported))\)$/.test(r.error);
         if (account) return bad(r.error + " [Open Test accounts](" + appUrl() + "/p/" + enc2(c.projectId) + "/setup/accounts). Do not request another plugin key.");
         const uncertain = a.step.action === "start" && /within 60 s|walk_unavailable|invalid_frame|runner_unavailable/.test(r.error);
@@ -23688,7 +23759,7 @@ var work = [
             next: "Pass transfer to prepare_journey and walk_journey for this next ID. This is a sender observation, not proof of receipt."
           }));
         }
-        return ok("Walk closed.");
+        return ok(draftSaved ? "Walk closed. Local activity draft saved. Call review_journey to review it separately from published results." : "Walk closed.");
       }
       const image = r.data.image;
       if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") || image.length > 8e6) return bad("Missing screen. Stop this walk with session " + session);
@@ -23703,7 +23774,20 @@ var work = [
         nextRoles: outgoing.edges.map(({ to, role, gives }) => ({ to, role, gives })),
         instruction: "Keep this unique test reference on the same test item. Include it in test messages where supported. On observed submission stop with handTo. Never change real records."
       } : void 0;
-      return { text: json({ recovery, handover, incoming, hostedBrowser: r.data.mode === "staging" ? { ...stagingBrowser, guidance: "Approved staging session. Use only role-bound recipients. Verify receipt separately." } : hostedBrowser, session, step: r.data.step, sessionSignal: r.data.signedIn === true, warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0 }), image };
+      return { text: json({
+        recovery,
+        draftSaved,
+        fixture: start && a.fixtureRef ? "Check that the approved item and starting state match on screen before acting." : void 0,
+        inspection: inspection ? "Read-only exploration. Identify any required changes before a separate execution. Never report a write as completed." : void 0,
+        signInHint: start || a.step.action === "signin" && !r.data.signedIn ? signInHint : void 0,
+        handover,
+        incoming,
+        hostedBrowser: r.data.mode === "staging" ? { ...stagingBrowser, guidance: "Approved staging session. Use only role-bound recipients. Verify receipt separately." } : hostedBrowser,
+        session,
+        step: r.data.step,
+        sessionSignal: r.data.signedIn === true,
+        warning: a.step.action === "signin" && !r.data.signedIn ? "Sign-in was not confirmed. Stop and review the screen." : void 0
+      }), image };
     }
   },
   {
@@ -24238,7 +24322,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.27.0";
+var VERSION = "2.27.1";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -24307,7 +24391,7 @@ function explainHttpError(status, body, scope, retryAfterHeader) {
   if (status === 403 && json2?.error === "owner_confirm_required" && typeof json2?.approveUrl === "string")
     return `The project owner must approve this (${typeof json2?.action === "string" ? json2.action : "change"}). Nothing changed yet. Send them this link: ${json2.approveUrl}`;
   if (status === 403 && (AGENT_KEY_ONLY_SCOPES.has(scope) || json2?.code === "not_owner_granted" || json2?.code === "insufficient_scope"))
-    return `Access denied (403: ${detail}). This needs a key for a coding agent that the owner allowed to do this: an owner makes one in RevealWhy \u2192 your product \u2192 Settings \u2192 Coding agents.`;
+    return `Access denied (403: ${detail}). Keep the current connection. Check sign_in_status for this product and use Settings \u2192 Coding agents to review only the missing permission. Do not create a second key.`;
   if (status === 403)
     return `Access denied (403: ${detail}). The key must belong to this project and carry the "${scope}" scope \u2014 create one under your product's Keys (https://my.revealwhy.com/p/<product id>/keys).`;
   if (status === 404) return `Not found (404: ${detail}). Check the project ID and any IDs passed to this tool.`;

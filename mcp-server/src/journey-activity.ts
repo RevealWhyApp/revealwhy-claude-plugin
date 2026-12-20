@@ -44,5 +44,54 @@ export function activity(root:string, scope:string[], id:string, now=Date.now())
      accessRequests:totals.approval,blockedStarts:totals.blocked,policyStops:totals.policy,reasons,
      scope:"This local connection and journey. Counts MCP approval requests, not questions asked separately by the assistant. Browser stops are not verdicts."};
  }
- return {record,report};
+ // One atomic, local activity draft per attempt. No page text or user input.
+ const actions=["start","stop","click","type","recipient","signin","scroll","look","wait","back"];
+ const outcomes=["observed","uncertain","refused","inspection","closed"];
+ type Step={action:string;outcome:string;at:number};
+ type Draft={version:number;device:string;steps:Step[]};
+ function readDraft(path:string):Draft|undefined{
+   try {
+     const d=JSON.parse(readFileSync(path,"utf8"));
+     if(!Number.isSafeInteger(d.version)||!["computer","phone","tablet"].includes(d.device)||
+       !Array.isArray(d.steps)||!d.steps.length||d.steps.length>128)return;
+     const steps:Step[]=[];
+     for(const s of d.steps){
+       if(!actions.includes(s.action)||!outcomes.includes(s.outcome)||!Number.isSafeInteger(s.at)||s.at>now)return;
+       steps.push({action:s.action,outcome:s.outcome,at:s.at});
+     }
+     return {version:d.version,device:d.device,steps};
+   }catch{return}
+ }
+ function step(token:string,version:number,device:string,action:string,outcome:string){
+   if(!actions.includes(action)||!outcomes.includes(outcome))return false;
+   try{
+     mkdirSync(dir,{recursive:true,mode:0o700});
+     const file=join(dir,journey+"-"+digest(["walk",token])+".draft");
+     const d=readDraft(file)??{version,device,steps:[]};
+     if(d.version!==version||d.device!==device)return false;
+     d.steps.push({action,outcome,at:now});
+     d.steps=d.steps.slice(-128);
+     const tmp=join(dir,randomUUID()+".tmp");
+     writeFileSync(tmp,JSON.stringify(d),{flag:"wx",mode:0o600});
+     renameSync(tmp,file);
+     return true;
+   }catch{return false}
+ }
+ function latestDraft(){
+   let latest:Draft|undefined;
+   try{
+     for(const file of readdirSync(dir)){
+       if(!/^[a-f0-9]{64}-[a-f0-9]{64}\.draft$/.test(file))continue;
+       const path=join(dir,file), d=readDraft(path);
+       if(!d)continue;
+       const at=d.steps[d.steps.length-1].at;
+       if(now-at>=30*day){unlinkSync(path);continue}
+       if(file.startsWith(journey+"-")&&(!latest||at>latest.steps[latest.steps.length-1].at))latest=d;
+     }
+   }catch{return}
+   if(!latest)return;
+   return {...latest,status:latest.steps.at(-1)?.action==="stop"?"closed":"unfinished",
+     scope:"Local activity only. No verdict. Review the observed steps and confirm findings against evidence before publishing."};
+ }
+ return {record,report,step,latestDraft};
 }
