@@ -603,6 +603,7 @@ function pathHistory(checks:PathCheck[],version:number,devices:string[]){
     return {...path,ref,outcome,state,previous:prior&&{ref:prior[0],outcome:prior[1]}};
   });
 }
+const firstVisit = z.string().regex(/^[a-z0-9]{1,24}$/).optional().describe("RevealWhy self-test only. For a repeat registration use one fresh lowercase alphanumeric label across preparation, registration, confirmation and every walk step. Reuse it if interrupted.");
 const journeyId = z.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 const roleId = z.string().regex(/^[a-z0-9_-]{1,64}$/);
 const short = z.string().trim().min(1).max(120);
@@ -864,11 +865,11 @@ const work: FlowTool[] = [
   },
   {
     name:"register_managed_login",title:"Register a managed test login",scope:"write:accounts",write:true,
-    input:{confirm_email:z.boolean().optional(),id:journeyId,site:z.literal("https://my.revealwhy.com"),version:z.number().int().positive(),device:z.enum(["computer","phone","tablet"])},
+    input:{firstVisit,confirm_email:z.boolean().optional(),id:journeyId,site:z.literal("https://my.revealwhy.com"),version:z.number().int().positive(),device:z.enum(["computer","phone","tablet"])},
     description:"Only for RevealWhy's configured self-test product. Register a newly provisioned managed login once for the exact journey role. Use confirm_email=true separately after registration to open the managed confirmation email. Skip guest and invitation flows. Never retry an uncertain submission. Verify actual sign-in separately.",
     run:async(a,c)=>{
       if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
-      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{id:a.id,site:a.site,version:a.version,device:a.device,session:randomUUID(),step:{action:a.confirm_email?"confirm_managed":"register_managed"}});
+      const r=await (c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{id:a.id,site:a.site,version:a.version,device:a.device,...(a.firstVisit?{firstVisit:a.firstVisit}:{}),session:randomUUID(),step:{action:a.confirm_email?"confirm_managed":"register_managed"}});
       if(!r.ok)return bad(r.error);
       const state=z.enum(["confirmation_clicked","confirmation_screen_verified","confirmation_unknown","confirmation_opened","confirmation_refused","no_confirmation_link","no_verification_mail","ambiguous_message","registered_unverified","already_exists_unverified","identity_mismatch","registration_refused","rate_limited","password_policy"]).safeParse(r.data?.registration);
       return ok(json({registration:state.success?state.data:"registration_unknown",signedIn:false,next:"Verify sign-in separately. Never repeat an uncertain signup."}));
@@ -876,13 +877,13 @@ const work: FlowTool[] = [
   },
   {
     name:"ensure_journey_testers",title:"Prepare the test logins for a saved journey",scope:"write:accounts",write:true,
-    input:{id:journeyId,site:z.string().url(),version:z.number().int().positive(),
+    input:{firstVisit,id:journeyId,site:z.string().url(),version:z.number().int().positive(),
       roles:z.array(z.object({role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/),kind_id:KIND_ID.optional()}).strict()).min(1).max(12)},
     description:"Prepare missing logins for the exact saved journey and its handovers. Use only roles that need sign-in. Reuses existing accounts, defines missing roles when allowed and makes managed mailboxes. Never use for guest links. Registration, role assignment and a successful login on the website are separate evidence.",
     run:async(a,c)=>{
       if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
       const call=c.raw??c.api, base=p(c.projectId);
-      const read=()=>call(base+"/jobs/readiness","POST",{id:a.id,site:a.site,version:a.version});
+      const read=()=>call(base+"/jobs/readiness","POST",{...(a.firstVisit?{firstVisit:a.firstVisit}:{}),id:a.id,site:a.site,version:a.version});
       const before=await read();
       if(!before.ok)return bad(before.error);
       const plan=before.data?.rolePlan;
@@ -926,7 +927,7 @@ const work: FlowTool[] = [
   },
   {
     name:"prepare_journey",title:"Prepare a fresh journey or recheck",scope:"read:job_check",write:false,
-    input:{transfer:transferInput,id:journeyId,site:z.string().url(),fixtureRef:z.string().min(1).max(256).optional().describe("Exact reference from list_test_things for this journey and environment. Verify the starting state on screen."),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
+    input:{firstVisit,transfer:transferInput,id:journeyId,site:z.string().url(),fixtureRef:z.string().min(1).max(256).optional().describe("Exact reference from list_test_things for this journey and environment. Verify the starting state on screen."),needs:z.array(z.enum(["login","write","delivery","record","payment","external","fixture"])).max(8).optional()},
     description:"Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run:async(a,c)=>{
       const call=c.raw??c.api;
@@ -1087,7 +1088,7 @@ const work: FlowTool[] = [
   },
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
-    input:{fixtureRef:z.string().min(1).max(256).optional(),transfer:transferInput,handTo:journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),complete:z.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+    input:{firstVisit,fixtureRef:z.string().min(1).max(256).optional(),transfer:transferInput,handTo:journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),complete:z.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
       step:z.discriminatedUnion("action",[
         z.object({action:z.enum(["start","look","signin","wait","back","reopen","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
@@ -1098,7 +1099,7 @@ const work: FlowTool[] = [
     description:"Protected browser. Default read only. For an explicitly requested end-to-end test use complete=true on start. Reuse the returned session. Never repeat an uncertain action. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
       const start=a.step.action==="start",stop=a.step.action==="stop";
-      const binding=JSON.stringify([c.connection,c.projectId,a.id,a.version,a.device,a.site,!!a.publicOnly]);
+      const binding=JSON.stringify([c.connection,c.projectId,a.id,a.version,a.device,a.site,!!a.publicOnly,a.firstVisit]);
       const old=!start&&a.session?modes.get(a.session):undefined;
       const stats=c.activity?.(a.id);
       if(a.transfer&&(!start||!a.complete))return bad("Pass the transfer only at the start of the complete receiving walk.");
@@ -1120,7 +1121,7 @@ const work: FlowTool[] = [
       if(!stop && c.policy==="inspect_only" && (a.complete||delivery||staging||a.step.action==="recipient"))return policyStop(c.policy);
       if(a.step.action==="start" && !a.inspectOnly){
         const plan=await (c.raw??c.api)(p(c.projectId)+"/jobs/readiness","POST",{
-          ...(a.transfer?{transfer:a.transfer}:{}),id:a.id,site:a.site,version:a.version,publicOnly:a.publicOnly===true,
+          ...(a.firstVisit?{firstVisit:a.firstVisit}:{}),...(a.transfer?{transfer:a.transfer}:{}),id:a.id,site:a.site,version:a.version,publicOnly:a.publicOnly===true,
           fixtureRef:a.fixtureRef,needs:[...(a.fixtureRef?["fixture"]:[]),...(a.requiresDelivery?["delivery"]:a.requiresSiteWrite?["write"]:[])]
         });
         if(!plan.ok)return bad(plan.error);
@@ -1149,7 +1150,7 @@ const work: FlowTool[] = [
       }
       let session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
-      const payload={...(staging?{staging:true}:{}),...(a.transfer?{transfer:a.transfer}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true};
+      const payload={...(a.firstVisit?{firstVisit:a.firstVisit}:{}),...(staging?{staging:true}:{}),...(a.transfer?{transfer:a.transfer}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true};
       const walk=(step:typeof a.step)=>(c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...payload,step});
       let r=await walk(a.step);
       // The runner closes a missing initial frame before replying. A fresh

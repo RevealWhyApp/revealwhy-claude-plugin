@@ -23491,6 +23491,7 @@ function pathHistory(checks, version2, devices) {
     return { ...path, ref: ref2, outcome, state, previous: prior && { ref: prior[0], outcome: prior[1] } };
   });
 }
+var firstVisit = external_exports.string().regex(/^[a-z0-9]{1,24}$/).optional().describe("RevealWhy self-test only. For a repeat registration use one fresh lowercase alphanumeric label across preparation, registration, confirmation and every walk step. Reuse it if interrupted.");
 var journeyId = external_exports.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 var roleId = external_exports.string().regex(/^[a-z0-9_-]{1,64}$/);
 var short = external_exports.string().trim().min(1).max(120);
@@ -23852,11 +23853,11 @@ var work = [
     title: "Register a managed test login",
     scope: "write:accounts",
     write: true,
-    input: { confirm_email: external_exports.boolean().optional(), id: journeyId, site: external_exports.literal("https://my.revealwhy.com"), version: external_exports.number().int().positive(), device: external_exports.enum(["computer", "phone", "tablet"]) },
+    input: { firstVisit, confirm_email: external_exports.boolean().optional(), id: journeyId, site: external_exports.literal("https://my.revealwhy.com"), version: external_exports.number().int().positive(), device: external_exports.enum(["computer", "phone", "tablet"]) },
     description: "Only for RevealWhy's configured self-test product. Register a newly provisioned managed login once for the exact journey role. Use confirm_email=true separately after registration to open the managed confirmation email. Skip guest and invitation flows. Never retry an uncertain submission. Verify actual sign-in separately.",
     run: async (a, c) => {
       if (c.policy === "inspect_only") return bad("This installation only inspects screens.");
-      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { id: a.id, site: a.site, version: a.version, device: a.device, session: randomUUID2(), step: { action: a.confirm_email ? "confirm_managed" : "register_managed" } });
+      const r = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { id: a.id, site: a.site, version: a.version, device: a.device, ...a.firstVisit ? { firstVisit: a.firstVisit } : {}, session: randomUUID2(), step: { action: a.confirm_email ? "confirm_managed" : "register_managed" } });
       if (!r.ok) return bad(r.error);
       const state = external_exports.enum(["confirmation_clicked", "confirmation_screen_verified", "confirmation_unknown", "confirmation_opened", "confirmation_refused", "no_confirmation_link", "no_verification_mail", "ambiguous_message", "registered_unverified", "already_exists_unverified", "identity_mismatch", "registration_refused", "rate_limited", "password_policy"]).safeParse(r.data?.registration);
       return ok(json({ registration: state.success ? state.data : "registration_unknown", signedIn: false, next: "Verify sign-in separately. Never repeat an uncertain signup." }));
@@ -23868,6 +23869,7 @@ var work = [
     scope: "write:accounts",
     write: true,
     input: {
+      firstVisit,
       id: journeyId,
       site: external_exports.string().url(),
       version: external_exports.number().int().positive(),
@@ -23877,7 +23879,7 @@ var work = [
     run: async (a, c) => {
       if (c.policy === "inspect_only") return bad("This installation only inspects screens.");
       const call = c.raw ?? c.api, base = p(c.projectId);
-      const read = () => call(base + "/jobs/readiness", "POST", { id: a.id, site: a.site, version: a.version });
+      const read = () => call(base + "/jobs/readiness", "POST", { ...a.firstVisit ? { firstVisit: a.firstVisit } : {}, id: a.id, site: a.site, version: a.version });
       const before = await read();
       if (!before.ok) return bad(before.error);
       const plan = before.data?.rolePlan;
@@ -23935,7 +23937,7 @@ var work = [
     title: "Prepare a fresh journey or recheck",
     scope: "read:job_check",
     write: false,
-    input: { transfer: transferInput, id: journeyId, site: external_exports.string().url(), fixtureRef: external_exports.string().min(1).max(256).optional().describe("Exact reference from list_test_things for this journey and environment. Verify the starting state on screen."), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
+    input: { firstVisit, transfer: transferInput, id: journeyId, site: external_exports.string().url(), fixtureRef: external_exports.string().min(1).max(256).optional().describe("Exact reference from list_test_things for this journey and environment. Verify the starting state on screen."), needs: external_exports.array(external_exports.enum(["login", "write", "delivery", "record", "payment", "external", "fixture"])).max(8).optional() },
     description: "Check readiness without starting a run or requesting access. Keep existing connections. Reads the current version and dependencies. Add delivery only to a sender, never to the final reviewer. The server infers needs for linked legs. A plan never proves execution. Keep previous evidence away from visitors. Walk ready legs with walk_journey, then save evidence using job-check and call review_journey.",
     run: async (a, c) => {
       const call = c.raw ?? c.api;
@@ -24153,6 +24155,7 @@ var work = [
     scope: "run:tests",
     write: true,
     input: {
+      firstVisit,
       fixtureRef: external_exports.string().min(1).max(256).optional(),
       transfer: transferInput,
       handTo: journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),
@@ -24177,7 +24180,7 @@ var work = [
     description: "Protected browser. Default read only. For an explicitly requested end-to-end test use complete=true on start. Reuse the returned session. Never repeat an uncertain action. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
       const start = a.step.action === "start", stop = a.step.action === "stop";
-      const binding = JSON.stringify([c.connection, c.projectId, a.id, a.version, a.device, a.site, !!a.publicOnly]);
+      const binding = JSON.stringify([c.connection, c.projectId, a.id, a.version, a.device, a.site, !!a.publicOnly, a.firstVisit]);
       const old = !start && a.session ? modes.get(a.session) : void 0;
       const stats = c.activity?.(a.id);
       if (a.transfer && (!start || !a.complete)) return bad("Pass the transfer only at the start of the complete receiving walk.");
@@ -24199,6 +24202,7 @@ var work = [
       if (!stop && c.policy === "inspect_only" && (a.complete || delivery || staging || a.step.action === "recipient")) return policyStop(c.policy);
       if (a.step.action === "start" && !a.inspectOnly) {
         const plan = await (c.raw ?? c.api)(p(c.projectId) + "/jobs/readiness", "POST", {
+          ...a.firstVisit ? { firstVisit: a.firstVisit } : {},
           ...a.transfer ? { transfer: a.transfer } : {},
           id: a.id,
           site: a.site,
@@ -24232,7 +24236,7 @@ var work = [
       }
       let session = a.step.action === "start" ? randomUUID2() : a.session;
       if (!session) return bad("Start a fresh walk first.");
-      const payload = { ...staging ? { staging: true } : {}, ...a.transfer ? { transfer: a.transfer } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true };
+      const payload = { ...a.firstVisit ? { firstVisit: a.firstVisit } : {}, ...staging ? { staging: true } : {}, ...a.transfer ? { transfer: a.transfer } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true };
       const walk = (step) => (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...payload, step });
       let r = await walk(a.step);
       const restarted = !r.ok && start && !staging && !delivery && !a.transfer && /\(walk_frame_missing\)$/.test(r.error);
@@ -24863,7 +24867,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.29.3";
+var VERSION = "2.29.4";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
