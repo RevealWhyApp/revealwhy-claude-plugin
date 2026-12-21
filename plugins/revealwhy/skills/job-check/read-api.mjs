@@ -8,7 +8,11 @@ export function permitsApiRead(u, method, kind, headers) {
 
 // A setup-only grant, separate from ordinary inspection. Never accept a URL,
 // method override or arbitrary product fields from the caller.
-export function ownerSetupRequest(request, frameOrigin) {
+const managedSites = ['https://my.revealwhy.com','https://revealwhy.com','https://beta.revealwhy.com',
+  'https://revealwhy-practice-sknkcga5ua-uc.a.run.app','https://revealwhy-testsite-sknkcga5ua-uc.a.run.app'];
+export function ownerSetupRequest(request, frameOrigin, slot='1') {
+  if(typeof slot!=='string'|| !/^[1-5]$/.test(slot))return false;
+  const site=managedSites[Number(slot)-1];
   if (frameOrigin !== 'https://my.revealwhy.com' ||
       request.url() !== 'https://beta.revealwhy.com/api/products' ||
       !['fetch','xhr'].includes(request.resourceType())) return false;
@@ -19,7 +23,7 @@ export function ownerSetupRequest(request, frameOrigin) {
       !/^Bearer /i.test(h.authorization||'')) return false;
   try {
     const body=JSON.parse(request.postData());
-    return Object.keys(body).length===1 && ['https://my.revealwhy.com','https://my.revealwhy.com/'].includes(body.address);
+    return Object.keys(body).length===1 && [site,site+'/'].includes(body.address);
   } catch { return false; }
 }
 
@@ -74,5 +78,38 @@ export function teamRequest(request, origin, {workspace, member, token, previewe
     const b=JSON.parse(request.postData());
     if (op==='invite' ? b.role==='member' && b.email===member && Object.keys(b).length===2
       : b.token===token && Object.keys(b).length===1) return op;
+  } catch { /* malformed input */ }
+}
+
+// One assistant approval for the managed owner of RevealWhy's own test workspace.
+// The code is bound when the walk starts, never taken from the page or a step.
+// Only a sign-in request for an existing owned product: no new product, staging
+// grant, extension of another connection, denial or second approval.
+export const ACCESS_CODE = /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/;
+// The assistant's approval page opened by the access_link step: the main-frame GET of the exact link only.
+// The general guard never opens a link with a code in it, since such links usually act when opened.
+export function accessLinkNavigation(request, mainFrame, code) {
+  return typeof code === 'string' && ACCESS_CODE.test(code) && request.method() === 'GET' &&
+    request.isNavigationRequest() && request.frame() === mainFrame && !request.redirectedFrom() &&
+    request.url() === 'https://my.revealwhy.com/app/start?code=' + code;
+}
+export function accessApprovalRequest(request, frameOrigin, code) {
+  if (typeof code !== 'string' || !ACCESS_CODE.test(code) || frameOrigin !== 'https://my.revealwhy.com' ||
+      request.url() !== 'https://beta.revealwhy.com/api/free/approve' ||
+      !['fetch','xhr'].includes(request.resourceType())) return;
+  const h=request.headers();
+  if (Object.keys(h).some(k=>/method|override/i.test(k) && k!=='access-control-request-method')) return;
+  if (request.method()==='OPTIONS') return h['access-control-request-method']==='POST' ? 'options' : undefined;
+  if (request.method()!=='POST' || !/^application\/json(?:;|$)/i.test(h['content-type']||'') ||
+      !/^Bearer /i.test(h.authorization||'')) return;
+  try {
+    const b=JSON.parse(request.postData());
+    if (!b || typeof b!=='object' || Array.isArray(b) ||
+        !Object.keys(b).every(k=>['user_code','project_id','extra_scopes'].includes(k)) ||
+        b.user_code!==code || typeof b.project_id!=='string' || !/^[a-f0-9-]{36}$/i.test(b.project_id) ||
+        (b.extra_scopes!==undefined && (!Array.isArray(b.extra_scopes) || b.extra_scopes.length>12 ||
+          !b.extra_scopes.every(s=>typeof s==='string' && /^(?:read|run|write):[a-z_]{1,24}$/.test(s)))))
+      return;
+    return 'approve';
   } catch { /* malformed input */ }
 }

@@ -23,7 +23,7 @@
  */
 import { identityReturn } from './identity-return.mjs';
 import { labelIncompleteFrame } from './read-only-frame.mjs';
-import { teamWorkspace, teamRequest, permitsApiRead, ownerSetupRequest, ownedDemo, firstJourneyRequest } from './read-api.mjs';
+import { teamWorkspace, teamRequest, permitsApiRead, ownerSetupRequest, ownedDemo, firstJourneyRequest, accessApprovalRequest, accessLinkNavigation, ACCESS_CODE } from './read-api.mjs';
 import { meaningMonitor } from './meaning.mjs';
 const reviewMeaning = meaningMonitor();
 import http from 'node:http';
@@ -503,13 +503,22 @@ let currentScreen = '';
 const note = (file, o) => fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ...o }) + '\n');
 let backgroundWriteBlocked = false;
 let stopped = null; // the stop our guard made during the last action, said back to the helper
+// Which request that stop was: method, host and path with identifiers masked (no query, no body).
+let stoppedAt = null;
+const requestShape = (what, url) => {
+  try {
+    const u = new URL(String(url));
+    const path = u.pathname.split('/').map((x) => (!x ? x : /\d{3,}|@|^[0-9a-f-]{16,}$|^[A-Za-z0-9_-]{24,}$/i.test(x) ? ':id' : x.slice(0, 40))).join('/').slice(0, 160);
+    return { method: String(what).slice(0, 10), host: u.host, path };
+  } catch { return null; }
+};
 // M4: the key paths (names only, at most 40) of the body a scope rule refused, so the next case is readable
 let SCOPE_KEYS = null; // { url, keys }
 const IMPORT_HOSTS = new Set(); // M3: the hosts the product's own import was let fetch (each logged once, masked)
 // a socket's address as the rules judge it (ws://h/p?q → http://h/p/websocket?q), so a socket stop finds its matched key
 const wsJudgeUrl = (u) => String(u).replace(/^ws/, 'http').replace(/\/?(\?|$)/, '/websocket$1');
 const refuse = (what, url, why, tell = true) => {
-  if (tell) stopped = why;
+  if (tell) { stopped = why; stoppedAt = requestShape(what, url); }
   if (SCOPE_KEYS && what === 'WS' && SCOPE_KEYS.url === wsJudgeUrl(url)) SCOPE_KEYS = { ...SCOPE_KEYS, url };
   const keys = SCOPE_KEYS && SCOPE_KEYS.url === url ? SCOPE_KEYS.keys : null;
   const clause = SCOPE_KEYS && SCOPE_KEYS.url === url ? SCOPE_KEYS.clause : null;
@@ -2064,6 +2073,7 @@ async function cleanupSignIn(username, password) {
 }
 async function cleanupDelete(target, method = 'DELETE') {
   stopped = null;
+  stoppedAt = null;
   CLEANUP = { targets: new Set([target]) };
   // P1: the bearer marked in this cleanup's own sign-in goes with it, only to the act origin the record was made on
   let bearer = null;
@@ -3752,7 +3762,8 @@ const ROUTE_HANDLER = async (route) => {
     refuse('request', START.origin, 'The browser could not check a request. Stop this walk.', true);
   }
 };
-let setupSent = false, demoProduct;
+let setupSent = false, demoProduct, approvalSent = false, accessLinkOpening = false;
+const accessCode = env.JC_PRIVATE_WALK === '1' && ACCESS_CODE.test(env.JC_ACCESS_CODE ?? '') ? env.JC_ACCESS_CODE : undefined;
 const teamSetup = { member:env.JC_TEAM_MEMBER };
 async function guardedRoute(route) {
   if (env.JC_PRIVATE_WALK === '1') {
@@ -3780,9 +3791,21 @@ async function guardedRoute(route) {
         return route.fulfill({response});
       }
     }
-    if (!setupSent && ['1','first_journey'].includes(env.JC_OWNER_SETUP) && u.origin === readApi &&
+    if (accessLinkOpening && !approvalSent && accessCode && accessLinkNavigation(request, page.mainFrame(), accessCode))
+      return route.continue();
+    if (!approvalSent && accessCode && u.origin === readApi && request.frame() === page.mainFrame() && !request.redirectedFrom()) {
+      const op = accessApprovalRequest(request, new URL(page.url()).origin, accessCode);
+      if (op && new URL(page.url()).pathname === '/app/start') {
+        // A single decision: never a retry, a second product or a denial.
+        if (op === 'approve') approvalSent = true;
+        const response = await route.fetch({maxRedirects:0, timeout:18000});
+        if (response.status() >= 300 && response.status() < 400) return route.abort('blockedbyclient');
+        return route.fulfill({response});
+      }
+    }
+    if (!setupSent && ['1','2','3','4','5','first_journey'].includes(env.JC_OWNER_SETUP) && u.origin === readApi &&
         request.frame() === page.mainFrame() && !request.redirectedFrom() &&
-        (env.JC_OWNER_SETUP === '1' ? ownerSetupRequest(request, new URL(page.url()).origin)
+        (env.JC_OWNER_SETUP !== 'first_journey' ? ownerSetupRequest(request, new URL(page.url()).origin, env.JC_OWNER_SETUP)
           : firstJourneyRequest(request, new URL(page.url()).origin, demoProduct))) {
       if (request.method() !== 'OPTIONS') setupSent = true;
       const response = await route.fetch({maxRedirects:0, timeout:18000});
@@ -4219,6 +4242,15 @@ const SOCKET_HANDLER = (ws) => {
 };
 await context.routeWebSocket(/.*/, SOCKET_HANDLER);
 const INIT_SCRIPT = () => {
+  // Where the visitor last pressed or typed, so a plain scroll moves that panel, as a person's wheel would.
+  try {
+    if (!window.__jcLastTouch) {
+      const mark = (e) => { if (e.target instanceof Element) window.__jcLastTouch = e.target; };
+      addEventListener('pointerdown', mark, true);
+      addEventListener('focusin', mark, true);
+      window.__jcLastTouch = document.documentElement;
+    }
+  } catch {}
   // G12: what the product copies is counted (its length only); the text itself is never read back or kept
   try {
     const cb = navigator.clipboard;
@@ -4743,7 +4775,7 @@ async function view(what) {
     path0 = '';
   }
   screenNow = { path: path0, fp: crypto.createHash('sha1').update([path0, ...lines].join('\n')).digest('hex').slice(0, 12), words: lines.join(' ').split(/\s+/).filter(Boolean).length, controls: controls.length, messages: msgs.length, seen: controls.map((c) => String(c).toLowerCase()) };
-  const out = { ...(copiedN !== null ? { copied: `${copiedN} characters copied (the text is not kept)` } : {}), ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(pressFailed ? { notDone: pressFailed } : {}) };
+  const out = { ...(copiedN !== null ? { copied: `${copiedN} characters copied (the text is not kept)` } : {}), ...(measured ? { measured } : {}), ...(msgs.length ? { messagesSeen: msgs.map(mask).slice(0, 10) } : {}), ...(said.length ? { serverSaid: said.slice(-10) } : {}), ...(probs.length ? { problems: probs.slice(0, 10).map(({ step, ...p }) => p) } : {}), step: n, of: MAX_STEPS, did: mask(what), ms: Date.now() - actStart, url: mask(page.url()), title: mask(await page.title().catch(() => '')), screenshot: shot, text: mask(text.replace(/\s+/g, ' ').slice(0, 2000)), controls: controls.map(mask), stoppedByGuard: stopped, ...(stopped && stoppedAt ? { stoppedAt } : {}), ...(pressFailed ? { notDone: pressFailed } : {}) };
   if (degraded.size) out.resourceWarning = 'Missing ' + [...degraded].join(', ') + '. Do not judge appearance or speed until repeated on an intact page.';
   if (originOf(page.url()) === START.origin && !SIGNIN_RUNNING && !holdsSecret(text)) {
     const dialog = await page.locator('dialog[open]:visible, [role="dialog"]:visible, [aria-modal="true"]:visible')
@@ -4756,6 +4788,7 @@ async function view(what) {
   }
   pressFailed = null;
   stopped = null;
+  stoppedAt = null;
   return out;
 }
 
@@ -5245,6 +5278,7 @@ async function doSignup(a) {
   SESSION.pending = { tokens: [], whos: [], signin: [], refresh: [], grants: [], hops: 0 };
   PRE_TOKENS = await preTokens();
   stopped = null;
+  stoppedAt = null;
   let rec = null;
   try {
     let last = null;
@@ -5615,10 +5649,44 @@ async function act(a) {
           .catch(() => null);
         if (!box) return { refused: `no "${a.in}" on the screen to scroll in`, controls: (await controlsNow()).map(mask) };
         at = [Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2)];
+      } else {
+        // No panel named: scroll what a person would. First the panel around what they last pressed or typed in,
+        // then an open dialog or side panel, and only then the page, but only a panel that can still move this way.
+        const panel = await page.evaluate(([dx, dy]) => {
+          const can = (c) => {
+            const st = getComputedStyle(c);
+            if (!/(auto|scroll|overlay)/.test(dy ? st.overflowY : st.overflowX)) return false;
+            if (dy) return dy > 0 ? c.scrollTop + c.clientHeight < c.scrollHeight - 1 : c.scrollTop > 0;
+            return dx > 0 ? c.scrollLeft + c.clientWidth < c.scrollWidth - 1 : c.scrollLeft > 0;
+          };
+          const shown = (c) => { const r = c.getBoundingClientRect(); return r.width > 40 && r.height > 40 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth; };
+          const around = (e) => { for (let c = e; c && c !== document.body && c !== document.documentElement; c = c.parentElement) if (can(c) && shown(c)) return c; return null; };
+          const overlay = (c) => { for (let x = c; x && x !== document.body; x = x.parentElement) { const st = getComputedStyle(x); if (x.matches('dialog[open],[role=dialog],[aria-modal=true],aside') || st.position === 'fixed' || st.position === 'sticky') return true; } return false; };
+          let pick = window.__jcLastTouch instanceof Element && window.__jcLastTouch.isConnected ? around(window.__jcLastTouch) : null;
+          if (!pick) {
+            const all = [...document.querySelectorAll('body *')].filter((c) => c.clientHeight > 0 && can(c) && shown(c) && overlay(c));
+            all.sort((a, b) => b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight);
+            pick = all[0] ?? null;
+          }
+          if (!pick) return null;
+          const r = pick.getBoundingClientRect();
+          const x = Math.max(r.left, 0), y = Math.max(r.top, 0);
+          return [Math.round((x + Math.min(r.right, innerWidth)) / 2), Math.round((y + Math.min(r.bottom, innerHeight)) / 2)];
+        }, [dx, dy]).catch(() => null);
+        if (panel) at = panel;
       }
       await page.mouse.move(at[0], at[1]);
       await page.mouse.wheel(dx * Math.round(vp.width * 0.7), dy * Math.round(vp.height * 0.7));
       return view(`${a.action} ${dir}`);
+    }
+    case 'access_link': {
+      // The link the owner's assistant showed them. Only the code bound at start.
+      if (!hosted || !accessCode || approvalSent || START.origin !== 'https://my.revealwhy.com')
+        return {refused:'No assistant approval link for this walk.'};
+      accessLinkOpening = true;
+      try { await page.goto(START.origin+'/app/start?code='+accessCode,{waitUntil:'domcontentloaded',timeout:25000}); }
+      finally { accessLinkOpening = false; }
+      return view('Open the link from the assistant');
     }
     case 'team_invite': {
       if (!hosted || env.JC_TEAM_SETUP!=='1' || env.JC_TEAM_MEMBER || teamSetup.token ||
@@ -5928,7 +5996,7 @@ const server = http
         }
         res.writeHead(200, { 'content-type': 'application/json' });
         if (env.JC_SCREENSHOTS_ONLY === '1') {
-          for (const key of Object.keys(out)) if (!['screenshot','step','log','cite','refused','resourceWarning','signInStatus','stopped','stoppedByGuard','error'].includes(key)) delete out[key];
+          for (const key of Object.keys(out)) if (!['screenshot','step','log','cite','refused','resourceWarning','signInStatus','stopped','stoppedByGuard','stoppedAt','error'].includes(key)) delete out[key];
         }
         res.end(JSON.stringify(out));
       });
@@ -5950,7 +6018,7 @@ server.on('listening', async () => {
   for (const k of SWITCH_NAMES) if (SWITCHES[k]) note(switchesLog, { switch: k, on: true, by: ALLOW_BY, run: runId(), origins: [...ACT] });
   const first = await view('start');
   first.log = logAction({ action: 'start', url: START.toString() }, first);
-  console.log(JSON.stringify({ ready: true, token: TOKEN, mode: MODE, act: [...ACT], header: accountHeader(), port, first: env.JC_SCREENSHOTS_ONLY === '1' ? { screenshot:first.screenshot, stoppedByGuard:first.stoppedByGuard, resourceWarning:first.resourceWarning } : { url: first.url, title: first.title, screenshot: first.screenshot, log: first.log, stoppedByGuard: first.stoppedByGuard, ...(first.measured ? { measured: first.measured } : {}) } }));
+  console.log(JSON.stringify({ ready: true, token: TOKEN, mode: MODE, act: [...ACT], header: accountHeader(), port, first: env.JC_SCREENSHOTS_ONLY === '1' ? { screenshot:first.screenshot, stoppedByGuard:first.stoppedByGuard, stoppedAt:first.stoppedAt, resourceWarning:first.resourceWarning } : { url: first.url, title: first.title, screenshot: first.screenshot, log: first.log, stoppedByGuard: first.stoppedByGuard, stoppedAt: first.stoppedAt, ...(first.measured ? { measured: first.measured } : {}) } }));
 });
 if (!IMPORTED) server.listen(port, '127.0.0.1');
 

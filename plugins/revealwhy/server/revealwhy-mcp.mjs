@@ -23783,7 +23783,7 @@ var work = [
     title: "Prepare the managed owner\u2019s first demo product",
     scope: "write:setup",
     write: true,
-    input: { id: journeyId, version: external_exports.number().int().positive(), device: walkDevice, firstJourney: external_exports.object({
+    input: { id: journeyId, version: external_exports.number().int().positive(), device: walkDevice, planSlot: external_exports.number().int().min(2).max(5).optional().describe("Only for an isolated owner at the plan limit. Add one managed site, slots 2 through 5 in order. Verify the count in All products before and after each addition."), firstJourney: external_exports.object({
       role: external_exports.string().trim().min(1).max(50),
       goal: external_exports.string().trim().min(1).max(180),
       criterion: external_exports.string().trim().min(1).max(180)
@@ -23791,6 +23791,8 @@ var work = [
     description: "Only for RevealWhy's own configured test workspace. Prepare a returning owner through the normal website form if their product list is empty. Use firstJourney separately to fill the first journey form on the existing owned demo when the list is empty. Requires write:jobs. No arbitrary websites. Check the returned screen and reopen in a fresh walk. This is setup only.",
     run: async (a, c) => {
       if (c.policy === "inspect_only") return bad("This installation only inspects screens.");
+      if (a.planSlot && a.firstJourney) return bad("Prepare the product and journey separately.");
+      const address = a.planSlot ? ["https://revealwhy.com", "https://beta.revealwhy.com", "https://revealwhy-practice-sknkcga5ua-uc.a.run.app", "https://revealwhy-testsite-sknkcga5ua-uc.a.run.app"][a.planSlot - 2] : "https://my.revealwhy.com";
       const run2 = async (setup2) => {
         const session = randomUUID2();
         const request = (step) => (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", {
@@ -23799,7 +23801,7 @@ var work = [
           id: a.id,
           device: a.device,
           session,
-          ...setup2 ? { ownerSetup: a.firstJourney ? "first_journey" : true } : {},
+          ...setup2 ? { ownerSetup: a.firstJourney ? "first_journey" : true, ...a.planSlot ? { planSlot: a.planSlot } : {} } : {},
           step
         });
         const steps = [{ action: "start" }, { action: "click", name: "Sign in" }, { action: "signin" }];
@@ -23810,11 +23812,14 @@ var work = [
           { action: "type", label: "How will you know it worked?", text: a.firstJourney.criterion },
           { action: "click", name: "Save 1 journey" }
         );
-        else if (setup2) steps.push(
-          { action: "click", name: "Add your first product" },
-          { action: "type", label: "Address of your live site", text: "https://my.revealwhy.com" },
-          { action: "click", name: "Add this website" }
-        );
+        else if (setup2) {
+          if (a.planSlot === 2) steps.push({ action: "click", name: "Classic view" }, { action: "click", name: "All products" });
+          steps.push(
+            { action: "click", name: a.planSlot ? "Add another" : "Add your first product" },
+            { action: "type", label: "Address of your live site", text: address },
+            { action: "click", name: "Add this website" }
+          );
+        }
         let image, at = 0;
         try {
           for (const step of steps) {
@@ -23831,7 +23836,7 @@ var work = [
         }
       };
       const first = await run2(true);
-      if (first.at < (a.firstJourney ? 7 : 5)) return { text: json({
+      if (first.at < (a.firstJourney || a.planSlot === 2 ? 7 : 5)) return { text: json({
         setup: first.at === 3 && !a.firstJourney ? "inspect_existing" : "incomplete",
         at: first.at,
         error: first.error,
@@ -24169,18 +24174,20 @@ var work = [
       device: walkDevice,
       session: external_exports.string().uuid().optional(),
       publicOnly: external_exports.boolean().optional(),
+      accessCode: external_exports.string().regex(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/).optional().describe("RevealWhy self-test only. The match code of one pending assistant sign-in that the managed returning owner may approve in this walk. Pass the same code on every step. Use access_link after signing in. Never reuse a decided or expired code."),
       step: external_exports.discriminatedUnion("action", [
-        external_exports.object({ action: external_exports.enum(["start", "look", "signin", "wait", "back", "reopen", "stop"]) }).strict(),
+        external_exports.object({ action: external_exports.enum(["start", "look", "signin", "wait", "back", "reopen", "access_link", "stop"]) }).strict(),
         external_exports.object({ action: external_exports.literal("click"), name: short, index: external_exports.number().int().min(1).max(50).optional() }).strict(),
-        external_exports.object({ action: external_exports.literal("scroll"), direction: external_exports.enum(["up", "down", "left", "right"]) }).strict(),
+        external_exports.object({ action: external_exports.literal("scroll"), direction: external_exports.enum(["up", "down", "left", "right"]), in: short.optional().describe("Visible words inside the panel to scroll, such as a side panel or dialog. Omit to scroll the panel last pressed in, an open panel, or the page.") }).strict(),
         external_exports.object({ action: external_exports.literal("recipient"), label: short, role: external_exports.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional() }).strict(),
-        external_exports.object({ action: external_exports.literal("type"), label: short, text: external_exports.string().max(400) }).strict()
+        external_exports.object({ action: external_exports.literal("type"), label: short, text: external_exports.string().max(400) }).strict(),
+        external_exports.object({ action: external_exports.literal("select"), label: short, option: short, index: external_exports.number().int().min(1).max(50).optional() }).strict()
       ])
     },
-    description: "Protected browser. Default read only. For an explicitly requested end-to-end test use complete=true on start. Reuse the returned session. Never repeat an uncertain action. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description: "Hosted fallback browser with small shared capacity. Use only for a role whose test account RevealWhy keeps sealed, or when the user asks for the hosted browser. Otherwise walk with the RevealWhy plugin's local driver.mjs on this machine and save with connect.mjs. Default read only. For an explicitly requested end-to-end test use complete=true on start. Reuse the returned session. Never repeat an uncertain action. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run: async (a, c) => {
       const start = a.step.action === "start", stop = a.step.action === "stop";
-      const binding = JSON.stringify([c.connection, c.projectId, a.id, a.version, a.device, a.site, !!a.publicOnly, a.firstVisit]);
+      const binding = JSON.stringify([c.connection, c.projectId, a.id, a.version, a.device, a.site, !!a.publicOnly, a.firstVisit, a.accessCode]);
       const old = !start && a.session ? modes.get(a.session) : void 0;
       const stats = c.activity?.(a.id);
       if (a.transfer && (!start || !a.complete)) return bad("Pass the transfer only at the start of the complete receiving walk.");
@@ -24190,6 +24197,9 @@ var work = [
       if (old && old.binding !== binding) return bad("This browser belongs to another walk. Use the original walk details.");
       if (!start && !old && !stop && c.policy === "inspect_only") return bad("Start an inspection in this session first.");
       if (a.complete && (!start || a.inspectOnly || a.publicOnly)) return bad("Complete mode requires a signed-in test start.");
+      if (a.accessCode && (a.publicOnly || a.complete || a.requiresSiteWrite || a.requiresDelivery || a.transfer || a.firstVisit))
+        return bad("An assistant approval walk is a signed-in dashboard walk only.");
+      if (a.step.action === "access_link" && !a.accessCode) return bad("Pass the approval code bound to this walk.");
       if (a.inspectOnly && (a.requiresSiteWrite || a.requiresDelivery)) return bad("Choose inspection or execution for this session.");
       let staging = a.requiresSiteWrite ?? old?.staging ?? false;
       let delivery = a.requiresDelivery ?? old?.delivery ?? false;
@@ -24236,7 +24246,7 @@ var work = [
       }
       let session = a.step.action === "start" ? randomUUID2() : a.session;
       if (!session) return bad("Start a fresh walk first.");
-      const payload = { ...a.firstVisit ? { firstVisit: a.firstVisit } : {}, ...staging ? { staging: true } : {}, ...a.transfer ? { transfer: a.transfer } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true };
+      const payload = { ...a.firstVisit ? { firstVisit: a.firstVisit } : {}, ...a.accessCode ? { accessCode: a.accessCode } : {}, ...staging ? { staging: true } : {}, ...a.transfer ? { transfer: a.transfer } : {}, session, version: a.version, id: a.id, site: a.site, device: a.device, step: a.step, publicOnly: a.publicOnly === true };
       const walk = (step) => (c.raw ?? c.api)(p(c.projectId) + "/jobs/walk", "POST", { ...payload, step });
       let r = await walk(a.step);
       const restarted = !r.ok && start && !staging && !delivery && !a.transfer && /\(walk_frame_missing\)$/.test(r.error);
@@ -24867,7 +24877,7 @@ function plainScopes(scopes) {
 if (process.env.NODE_USE_ENV_PROXY !== "0" && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
   http.setGlobalProxyFromEnv?.();
 }
-var VERSION = "2.29.4";
+var VERSION = "2.30.0";
 var clean = (v) => v && v.trim() && !/^\$\{.*\}$/.test(v.trim()) ? v.trim() : void 0;
 var env = (name) => clean(process.env[`REVEALWHY_${name}`]) || clean(process.env[`INSIGHTFLOW_${name}`]);
 var API_URL = (env("API_URL") || "https://beta.revealwhy.com").replace(/\/+$/, "");
@@ -25027,13 +25037,14 @@ async function apiCall(path, scope, method = "GET", body) {
       return { ok: false, error: "Nothing saved. Reuse requires account setup and testing access, plus an approved agent login on the same sign-in page. Never paste passwords into chat." };
   }
   if (!res.ok && path.endsWith("/jobs/walk")) {
-    let code;
+    let code, blocked;
     try {
-      code = JSON.parse(payload)?.code;
+      ({ code, blocked } = JSON.parse(payload) ?? {});
     } catch {
     }
+    const shape = blocked && typeof blocked === "object" && typeof blocked.rule === "string" && /^[a-z_]{1,40}$/.test(blocked.rule) ? " Blocked: " + [blocked.method, blocked.host, blocked.path].filter((x) => typeof x === "string" && /^[A-Za-z0-9.:\/_~-]{1,200}$/.test(x)).join(" ") + " (" + blocked.rule + ")." + (typeof blocked.hint === "string" ? " " + blocked.hint.slice(0, 200) : "") : "";
     if (typeof code === "string" && walkReasons.has(code))
-      return { ok: false, error: walkReasons.get(code) + " (" + code + ")" };
+      return { ok: false, error: walkReasons.get(code) + " (" + code + ")" + shape };
     if (res.status === 409) return { ok: false, error: "Walk interrupted (409). Cause unknown. Do not assume a missing account or a product failure." };
   }
   if (!res.ok) return { ok: false, error: explainHttpError(res.status, payload, scope, res.headers.get("retry-after")) };

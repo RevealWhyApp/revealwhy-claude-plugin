@@ -821,16 +821,18 @@ const work: FlowTool[] = [
   },
   {
     name:"prepare_returning_owner",title:"Prepare the managed owner’s first demo product",scope:"write:setup",write:true,
-    input:{id:journeyId,version:z.number().int().positive(),device:walkDevice,firstJourney:z.object({
+    input:{id:journeyId,version:z.number().int().positive(),device:walkDevice,planSlot:z.number().int().min(2).max(5).optional().describe("Only for an isolated owner at the plan limit. Add one managed site, slots 2 through 5 in order. Verify the count in All products before and after each addition."),firstJourney:z.object({
       role:z.string().trim().min(1).max(50),goal:z.string().trim().min(1).max(180),criterion:z.string().trim().min(1).max(180)
     }).strict().optional()},
     description:"Only for RevealWhy's own configured test workspace. Prepare a returning owner through the normal website form if their product list is empty. Use firstJourney separately to fill the first journey form on the existing owned demo when the list is empty. Requires write:jobs. No arbitrary websites. Check the returned screen and reopen in a fresh walk. This is setup only.",
     run:async(a,c)=>{
       if(c.policy==='inspect_only')return bad("This installation only inspects screens.");
+      if(a.planSlot && a.firstJourney)return bad("Prepare the product and journey separately.");
+      const address=a.planSlot?["https://revealwhy.com","https://beta.revealwhy.com","https://revealwhy-practice-sknkcga5ua-uc.a.run.app","https://revealwhy-testsite-sknkcga5ua-uc.a.run.app"][a.planSlot-2]:"https://my.revealwhy.com";
       const run=async(setup:boolean)=>{
         const session=randomUUID();
         const request=(step:Record<string,string>)=>(c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{
-          site:"https://my.revealwhy.com",version:a.version,id:a.id,device:a.device,session,...(setup?{ownerSetup:a.firstJourney?"first_journey":true}:{}),step
+          site:"https://my.revealwhy.com",version:a.version,id:a.id,device:a.device,session,...(setup?{ownerSetup:a.firstJourney?"first_journey":true,...(a.planSlot?{planSlot:a.planSlot}:{})}:{}),step
         });
         const steps:Record<string,string>[]=[{action:"start"},{action:"click",name:"Sign in"},{action:"signin"}];
         if(setup && a.firstJourney)steps.push({action:"click",name:"New journey"},
@@ -838,9 +840,13 @@ const work: FlowTool[] = [
           {action:"type",label:"What do they want to do?",text:a.firstJourney.goal},
           {action:"type",label:"How will you know it worked?",text:a.firstJourney.criterion},
           {action:"click",name:"Save 1 journey"});
-        else if(setup)steps.push({action:"click",name:"Add your first product"},
-          {action:"type",label:"Address of your live site",text:"https://my.revealwhy.com"},
+        else if(setup){
+          if(a.planSlot===2)steps.push({action:"click",name:"Classic view"},{action:"click",name:"All products"});
+          steps.push({action:"click",name:a.planSlot?"Add another":"Add your first product"},
+          {action:"type",label:"Address of your live site",text:address},
           {action:"click",name:"Add this website"});
+        }
+
         let image:string|undefined,at=0;
         try{
           for(const step of steps){
@@ -855,7 +861,7 @@ const work: FlowTool[] = [
         }finally{await request({action:"stop"}).catch(()=>undefined)}
       };
       const first=await run(true);
-      if(first.at<(a.firstJourney?7:5))return {text:json({setup:first.at===3&&!a.firstJourney?"inspect_existing":"incomplete",at:first.at,error:first.error,
+      if(first.at<(a.firstJourney||a.planSlot===2?7:5))return {text:json({setup:first.at===3&&!a.firstJourney?"inspect_existing":"incomplete",at:first.at,error:first.error,
         verified:false,next:a.firstJourney?"Inspect the form and the existing catalog. Do not retry a submission.":"Inspect the screen. If a product already exists, reuse it."}),image:first.image};
       // A refused background request may follow a successful submission. Never replay it.
       const fresh=await run(false);
@@ -1089,17 +1095,19 @@ const work: FlowTool[] = [
   {
     name:"walk_journey", title:"Take one step in a protected browser",scope:"run:tests",write:true,
     input:{firstVisit,fixtureRef:z.string().min(1).max(256).optional(),transfer:transferInput,handTo:journeyId.optional().describe("On stop only. The exact next ID after observing a successful test submission. Omit on failure."),complete:z.boolean().optional().describe("On start only. The owner requested this full journey including its test actions. Infer the actions from readiness and remember the mode."),inspectOnly:z.boolean().optional().describe("Explicitly inspect screens only. Never count an inspection as a completed handover."),requiresDelivery:z.boolean().optional().describe("Set true before a run that depends on a message reaching a test inbox."),requiresSiteWrite:z.boolean().optional().describe("Set true on every step of a complete journey requiring a send, save or other website change. Checks capability before opening a browser."),id:journeyId,version:z.number().int().positive(),site:z.string().url(),device:walkDevice,session:z.string().uuid().optional(),publicOnly:z.boolean().optional(),
+      accessCode:z.string().regex(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/).optional().describe("RevealWhy self-test only. The match code of one pending assistant sign-in that the managed returning owner may approve in this walk. Pass the same code on every step. Use access_link after signing in. Never reuse a decided or expired code."),
       step:z.discriminatedUnion("action",[
-        z.object({action:z.enum(["start","look","signin","wait","back","reopen","stop"])}).strict(),
+        z.object({action:z.enum(["start","look","signin","wait","back","reopen","access_link","stop"])}).strict(),
         z.object({action:z.literal("click"),name:short,index:z.number().int().min(1).max(50).optional()}).strict(),
-        z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"])}).strict(),
+        z.object({action:z.literal("scroll"),direction:z.enum(["up","down","left","right"]),in:short.optional().describe("Visible words inside the panel to scroll, such as a side panel or dialog. Omit to scroll the panel last pressed in, an open panel, or the page.")}).strict(),
         z.object({action:z.literal("recipient"),label:short,role:z.string().regex(/^[a-z][a-z0-9_-]{0,39}$/).optional()}).strict(),
-        z.object({action:z.literal("type"),label:short,text:z.string().max(400)}).strict()
+        z.object({action:z.literal("type"),label:short,text:z.string().max(400)}).strict(),
+        z.object({action:z.literal("select"),label:short,option:short,index:z.number().int().min(1).max(50).optional()}).strict()
       ])},
-    description:"Protected browser. Default read only. For an explicitly requested end-to-end test use complete=true on start. Reuse the returned session. Never repeat an uncertain action. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
+    description:"Hosted fallback browser with small shared capacity. Use only for a role whose test account RevealWhy keeps sealed, or when the user asks for the hosted browser. Otherwise walk with the RevealWhy plugin's local driver.mjs on this machine and save with connect.mjs. Default read only. For an explicitly requested end-to-end test use complete=true on start. Reuse the returned session. Never repeat an uncertain action. Use recipient with the visible label. Omit role for a unique receiver. Never use an address from the page. Use after find_journeys with read:job_check and run:tests. Start once, then use the returned session and visible controls. Use signin only for stored test logins. Never type secrets. Stop in all cases. A session signal does not prove a goal. Do not retry rejected logins. Browser actions are not saved verdicts.",
     run:async(a,c)=>{
       const start=a.step.action==="start",stop=a.step.action==="stop";
-      const binding=JSON.stringify([c.connection,c.projectId,a.id,a.version,a.device,a.site,!!a.publicOnly,a.firstVisit]);
+      const binding=JSON.stringify([c.connection,c.projectId,a.id,a.version,a.device,a.site,!!a.publicOnly,a.firstVisit,a.accessCode]);
       const old=!start&&a.session?modes.get(a.session):undefined;
       const stats=c.activity?.(a.id);
       if(a.transfer&&(!start||!a.complete))return bad("Pass the transfer only at the start of the complete receiving walk.");
@@ -1109,6 +1117,9 @@ const work: FlowTool[] = [
       if(old && old.binding!==binding)return bad("This browser belongs to another walk. Use the original walk details.");
       if(!start&&!old&&!stop&&c.policy==="inspect_only")return bad("Start an inspection in this session first.");
       if(a.complete && (!start||a.inspectOnly||a.publicOnly))return bad("Complete mode requires a signed-in test start.");
+      if(a.accessCode && (a.publicOnly||a.complete||a.requiresSiteWrite||a.requiresDelivery||a.transfer||a.firstVisit))
+        return bad("An assistant approval walk is a signed-in dashboard walk only.");
+      if(a.step.action==="access_link" && !a.accessCode)return bad("Pass the approval code bound to this walk.");
       if(a.inspectOnly && (a.requiresSiteWrite||a.requiresDelivery))return bad("Choose inspection or execution for this session.");
       let staging=a.requiresSiteWrite??old?.staging??false;
       let delivery=a.requiresDelivery??old?.delivery??false;
@@ -1150,7 +1161,7 @@ const work: FlowTool[] = [
       }
       let session=a.step.action==="start"?randomUUID():a.session;
       if(!session)return bad("Start a fresh walk first.");
-      const payload={...(a.firstVisit?{firstVisit:a.firstVisit}:{}),...(staging?{staging:true}:{}),...(a.transfer?{transfer:a.transfer}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true};
+      const payload={...(a.firstVisit?{firstVisit:a.firstVisit}:{}),...(a.accessCode?{accessCode:a.accessCode}:{}),...(staging?{staging:true}:{}),...(a.transfer?{transfer:a.transfer}:{}),session,version:a.version,id:a.id,site:a.site,device:a.device,step:a.step,publicOnly:a.publicOnly===true};
       const walk=(step:typeof a.step)=>(c.raw??c.api)(p(c.projectId)+"/jobs/walk","POST",{...payload,step});
       let r=await walk(a.step);
       // The runner closes a missing initial frame before replying. A fresh

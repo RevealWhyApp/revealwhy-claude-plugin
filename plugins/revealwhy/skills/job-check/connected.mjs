@@ -110,7 +110,9 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
     screenshot: path.basename(screenshot),
     name: step.name,
     label: step.label,
+    option: step.option,
     direction: step.direction,
+    in: step.in,
   };
   fs.appendFileSync(path.join(folder, 'actions.jsonl'), JSON.stringify(entry) + '\n', { mode: 0o600 });
   if (step.action === "signin" && !entry.sessionSignal) return { ok: false, screenshot, line: entry.line, sessionSignal: false, error: "Sign-in unconfirmed. Stop and review the screen before continuing." };

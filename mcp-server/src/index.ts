@@ -25,7 +25,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.29.4";
+export const VERSION = "2.30.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -240,10 +240,15 @@ async function apiCall(
       return {ok:false, error:"Nothing saved. Reuse requires account setup and testing access, plus an approved agent login on the same sign-in page. Never paste passwords into chat."};
   }
   if (!res.ok && path.endsWith("/jobs/walk")) {
-    let code: unknown;
-    try { code = JSON.parse(payload)?.code; } catch { /* Fall back to the HTTP status. */ }
+    let code: unknown, blocked: any;
+    try { ({ code, blocked } = JSON.parse(payload) ?? {}); } catch { /* Fall back to the HTTP status. */ }
+    // The API's checked summary of a guard stop: the rule family, a fixed hint and the request's masked shape.
+    const shape = blocked && typeof blocked === "object" && typeof blocked.rule === "string" && /^[a-z_]{1,40}$/.test(blocked.rule)
+      ? " Blocked: " + [blocked.method, blocked.host, blocked.path].filter((x) => typeof x === "string" && /^[A-Za-z0-9.:\/_~-]{1,200}$/.test(x)).join(" ")
+        + " (" + blocked.rule + ")." + (typeof blocked.hint === "string" ? " " + blocked.hint.slice(0, 200) : "")
+      : "";
     if (typeof code === "string" && walkReasons.has(code))
-      return { ok: false, error: walkReasons.get(code) + " (" + code + ")" };
+      return { ok: false, error: walkReasons.get(code) + " (" + code + ")" + shape };
     if (res.status === 409) return { ok: false, error: "Walk interrupted (409). Cause unknown. Do not assume a missing account or a product failure." };
   }
   if (!res.ok) return { ok: false, error: explainHttpError(res.status, payload, scope, res.headers.get("retry-after")) };
