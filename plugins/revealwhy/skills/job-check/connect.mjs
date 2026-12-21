@@ -409,8 +409,8 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
         if (x && typeof x === 'object') {
           // the server keeps at most 120 characters: a longer caption is cut on a word
           if (Array.isArray(x.marks) && x.marks.length) annotations.set(Number(x.line), x.marks);
-          const c = typeof x.caption === 'string' ? x.caption.replace(/\s+/g, ' ').trim() : '';
-          if (c) captions.set(Number(x.line), c.length <= 120 ? c : (c.slice(0, 121).replace(/\s+\S*$/, '') || c.slice(0, 120)).trim());
+          const c = frameCaption(x.caption);
+          if (c) captions.set(Number(x.line), c);
           return Number(x.line);
         }
         return Number(x);
@@ -544,6 +544,14 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
 const SHOT_TYPE = (f) => (/\.png$/i.test(f) ? 'image/png' : /\.jpe?g$/i.test(f) ? 'image/jpeg' : null);
 
 /** What an upload holds: the result, the jobs, the findings, the result's screenshots and (optionally) this run's replays. */
+// The API counts UTF-16 units. A long word must not yield a 121-unit caption or half an emoji.
+function frameCaption(value) {
+  const clean = typeof value === 'string' ? value.replace(/\s+/g,' ').trim() : '';
+  if (clean.length <= 120) return clean;
+  const cut = clean.slice(0,120).replace(/[\uD800-\uDBFF]$/, '');
+  return clean[120] === ' ' ? cut.trimEnd() : cut.replace(/\s+\S*$/, '').trimEnd();
+}
+
 export function manifestOf(run, { release, replays, recordings = false } = {}) {
   const result = readJson(path.join(run, 'job-check-result.json'));
   const findings = readJson(path.join(run, 'findings.json'));
@@ -556,7 +564,11 @@ export function manifestOf(run, { release, replays, recordings = false } = {}) {
   };
   // only the screenshots the result points at: never run.json, the action logs, writes, stops or ids
   const shots = new Set();
-  for (const j of result.jobs) for (const r of j.runs) for (const st of r.steps) if (st.shot) shots.add(st.shot);
+  for (const j of result.jobs) for (const r of j.runs) for (const st of r.steps) {
+    // Directly assembled results go through the same normalization before preview and upload.
+    if (typeof st.caption === 'string' && st.caption.length > 120) st.caption = frameCaption(st.caption);
+    if (st.shot) shots.add(st.shot);
+  }
   for (const f of result.findings) for (const e of f.evidence) if (e.shot) shots.add(e.shot);
   for (const p of [...shots].sort()) {
     const abs = path.resolve(run, p);
