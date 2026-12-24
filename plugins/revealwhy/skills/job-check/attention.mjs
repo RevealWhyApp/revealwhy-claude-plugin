@@ -12,12 +12,14 @@
  * prints {"on":false,"why":…} or {"on":true,"file":"<walk folder>/attention.json","screens":n}
  *
  * The model sits behind one interface, a provider: { name, look(pngBuffer, meta) → { hotspots:[{x,y,w,h,share}], firstLook } }.
- * Providers: "revealwhy" (the default; the service call comes with the connect path, and until then it reports itself off)
+ * Providers: "local" (JC_ATTENTION_PROVIDER=local JC_ATTENTION_URL=http://127.0.0.1:8090: RevealWhy's model started on this
+ * machine, see visitor/attention-local.mjs; nothing is sent anywhere, so it needs no account and no yes), "revealwhy" (the default; the service call comes with the connect path, and until then it reports itself off)
  * and "stub" (JC_ATTENTION_PROVIDER=stub, for the self-test: one fixed hotspot, no network).
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { loopbackUrl, localReady, localAttention } from './visitor/attention-local.mjs';
 
 export const PROVIDERS = {
   stub: {
@@ -37,7 +39,12 @@ export const PROVIDERS = {
 };
 
 /** Whether attention may run here, and why not. Reads only the link file and whether the key file exists. */
-export function attentionState({ repo = process.cwd(), home = os.homedir(), yes = false, provider = process.env.JC_ATTENTION_PROVIDER || 'revealwhy' } = {}) {
+export function attentionState({ repo = process.cwd(), home = os.homedir(), yes = false, provider = process.env.JC_ATTENTION_PROVIDER || 'revealwhy', env = process.env } = {}) {
+  // lane 6: the model on this machine (visitor/attention-local.mjs). Nothing leaves the machine, so no account, key or yes.
+  if (provider === 'local') {
+    const base = loopbackUrl(env.JC_ATTENTION_URL);
+    return base ? { on: true, local: base } : { on: false, why: 'off: the local attention model needs JC_ATTENTION_URL, an http address on this machine (http://127.0.0.1:8090)' };
+  }
   let link = null;
   try {
     link = JSON.parse(fs.readFileSync(path.join(repo, '.job-check', 'revealwhy.json'), 'utf8'));
@@ -58,6 +65,14 @@ export function attentionState({ repo = process.cwd(), home = os.homedir(), yes 
 export async function attentionFor(walk, opts = {}) {
   const st = attentionState(opts);
   if (!st.on) return st;
+  if (st.local) {
+    const ready = await localReady(st.local);
+    if (!ready.ok) return { on: false, why: `off: ${ready.why}` };
+    const a = await localAttention(walk, st.local);
+    const file = path.join(walk, 'attention.json');
+    fs.writeFileSync(file, JSON.stringify({ provider: 'local', model: a.model, screens: a.screens, skipped: a.skipped }, null, 1));
+    return { on: true, file, screens: a.screens.length };
+  }
   const shots = fs.readdirSync(walk).filter((f) => /^\d{3}\.png$/.test(f)).sort();
   const screens = [];
   for (const s of shots) screens.push({ screenshot: s, ...(await st.provider.look(fs.readFileSync(path.join(walk, s)), { screenshot: s })) });

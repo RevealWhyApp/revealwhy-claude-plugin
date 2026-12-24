@@ -259,6 +259,16 @@ screenshots. It looks only unless you named a place to act. Where it acts, it ne
 person, never asks your team for a plan, a demo or a quote, never touches passwords or keys, and deletes only what it
 created itself.
 
+**What a verdict rests on.** The browser driver keeps its own record of every walk, and a verdict is saved only when
+that record supports it. "Done" needs the journey's success words on the screen at some step, absent at the start, with a
+picture of that step. "Not done" needs a walk that your product or the visitor ended: when our own side ended it (the site
+did not answer, the test account could not sign in, the session was lost, our safety stop, our step budget, or the site
+was updated during the walk), the walk is saved as "could not tell" with that reason. A blank or failed screenshot is
+retried once and marked. A give-up that rests on one visitor's word waits for a second visitor; one whose cause the driver
+recorded (a press that changed nothing, a server error, a covered button, patience run out) stands on one walk. Each saved check names the plugin version and the build of your
+site that was walked. A blocked walk is frozen up to its last step, so a fix can be rechecked in seconds before one new
+blind walk confirms it.
+
 **4. Connect.** After a run, Claude offers to send it to RevealWhy. Connecting is a sign-in with a code, with no key to
 copy: Claude shows you a code and a link, you sign in and pick (or add) the product, and approve. Before anything is sent,
 Claude shows you exactly what would go: the jobs and verdicts, the findings, and each screenshot with its size. It sends

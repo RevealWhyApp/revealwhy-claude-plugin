@@ -27,6 +27,16 @@ process.stdin.on('end', () => {
   if (tool === 'Bash' && /\.job-check/.test(cmd) && /\.account\b/.test(cmd)) return deny('job-check: the test account file is read only by the browser driver');
   if ((tool === 'Read' && /\.job-check\/keys\//.test(file)) || (tool === 'Bash' && /\.job-check\/keys\b/.test(cmd))) return deny("job-check: RevealWhy product keys are read only by job-check's own scripts");
   const visitor = /(^|:)job-check-visitor$/.test(String(e.agent_type ?? ''));
+  // the doctor asks "is the guard loaded?": a doctor command that passes here leaves the time (doctor.mjs reads it)
+  if (!visitor && tool === 'Bash' && /(^|[\s/'"])doctor\.mjs(\s|['"]|$)/.test(cmd)) {
+    try {
+      const dir = path.join(process.env.HOME || '', '.job-check');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'guard.seen'), JSON.stringify({ at: Date.now() }));
+    } catch {
+      /* no home to write to: the doctor will ask for a restart */
+    }
+  }
   if (!visitor) return process.exit(0);
   // the one command a visitor may run: curl to the local driver, its JSON in single quotes (no shell expansion inside)
   const CURL = /^curl -s -H 'x-jc: [0-9a-f]{32}' 127\.0\.0\.1:\d{4,5}\/do -d '[^'\n\r]*'$/;

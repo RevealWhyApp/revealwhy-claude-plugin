@@ -51,7 +51,8 @@ export async function connected({ call, one, keyFile, link, repoDir, readJson, s
     const version = r.data.version;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const save = (file, v) => fs.writeFileSync(path.join(dir, file), JSON.stringify(v, null, 2), { mode: 0o600 });
-    save('jobs.json', list);
+    // the product's patience setting stays beside its list: visitor/patience.mjs reads it for a role
+    save('jobs.json', { ...list, ...(r.data.visitorPatience ? { visitorPatience: r.data.visitorPatience } : {}) });
     save('jobs-version.json', { productId: local.productId, version });
     const walks = list.jobs.flatMap((j) =>
       (j.devices ?? ['computer']).map((device) => ({

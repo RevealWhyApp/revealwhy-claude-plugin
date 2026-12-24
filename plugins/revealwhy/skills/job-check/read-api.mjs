@@ -8,8 +8,11 @@ export function permitsApiRead(u, method, kind, headers) {
 
 // A setup-only grant, separate from ordinary inspection. Never accept a URL,
 // method override or arbitrary product fields from the caller.
-const managedSites = ['https://my.revealwhy.com','https://revealwhy.com','https://beta.revealwhy.com',
-  'https://revealwhy-practice-sknkcga5ua-uc.a.run.app','https://revealwhy-testsite-sknkcga5ua-uc.a.run.app'];
+// Slots 2 to 5 come from the hosted runner's own configuration (JC_MANAGED_SITES, four https origins), never
+// from the caller. Without it, RevealWhy's own sites.
+const slotSites = (process.env.JC_MANAGED_SITES || '').split(',').map(s => s.trim()).filter(s => /^https:\/\/[a-z0-9.-]+$/.test(s));
+const managedSites = ['https://my.revealwhy.com', ...(slotSites.length === 4 ? slotSites : ['https://revealwhy.com','https://beta.revealwhy.com',
+  'https://revealwhy-practice-sknkcga5ua-uc.a.run.app','https://revealwhy-testsite-sknkcga5ua-uc.a.run.app'])];
 export function ownerSetupRequest(request, frameOrigin, slot='1') {
   if(typeof slot!=='string'|| !/^[1-5]$/.test(slot))return false;
   const site=managedSites[Number(slot)-1];

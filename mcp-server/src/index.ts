@@ -25,7 +25,7 @@ import { TOOLS, isWriteTool, fenceUntrusted, untrusted, type ToolDef } from "./c
 import { heldJobLists, JOB_LIST_HOLD_MS, FLOW_TOOLS, type FlowCtx, type FlowMethod, type Plan, type FlowTool } from "./flow-tools.js";
 import { plainScopes } from "./plain-scopes.js";
 
-export const VERSION = "2.30.0";
+export const VERSION = "2.31.0";
 
 // Environment — REVEALWHY_* is preferred; legacy INSIGHTFLOW_* names still work as a fallback.
 // An unset optional plugin setting can arrive blank or as a literal, unexpanded "${user_config.x}" — treat both as unset.
@@ -65,7 +65,7 @@ const MAX_CHARS = Number(env("MAX_RESPONSE_CHARS")) || 60_000;
 
 const SETUP_HINT =
   "For an existing product, check sign_in_status first. Resume a pending approval. If disconnected, call sign_in once for the requested site and permissions. " +
-  "Show the clickable link and code immediately, then call sign_in_status with wait=true. Never ask for a key in chat. " +
+  "Paste the full approval address on its own line and the code immediately, then call sign_in_status with wait=true. Never ask for a key in chat. " +
   "Use start_free only when the user asks for a new account.";
 
 /** The permissions only the owner's key for a coding agent carries (the server's TESTING_KEY_SCOPES): Keys never makes them. */
@@ -137,6 +137,8 @@ function explainHttpError(status: number, body: string, scope: string, retryAfte
   // A permission only a key for a coding agent can hold (an owner makes it in Settings → Coding agents; Keys never can),
   // or a route that takes only such a key (code not_owner_granted) or one holding every permission it needs
   // (insufficient_scope): never send the agent to Keys for it, where the key it is told to make is refused again.
+  // lane 9: a key from sign_in is extended by one call, named here in one sentence; the rest of the work carries on
+  if (status === 403 && KEY_SOURCE !== "env" && json?.code !== "not_owner_granted" && scope !== "none" && (json?.code === "insufficient_scope" || /scope|permission/i.test(detail))) return missingScopeSentence(scope, detail);
   if (status === 403 && (AGENT_KEY_ONLY_SCOPES.has(scope) || json?.code === "not_owner_granted" || json?.code === "insufficient_scope"))
     return `Access denied (403: ${detail}). Keep the current connection. Check sign_in_status for this product and use Settings → Coding agents to review only the missing permission. Do not create a second key.`;
   if (status === 403)
@@ -309,8 +311,8 @@ const server = new McpServer(
       "TO TEST A PROJECT (the new flow, in the app's order): setup (get_ownership_record, start_ownership_proof, check_ownership, allow_on_own_address, list_kinds, add_kind, describe_kind, write_kind_profile, read_kind_profile, list_test_goals, add_test_goal, draft_goal_steps, confirm_test_goal, make_tester, add_test_account, set_sign_in_service), run (plan_test, then start_test with its plan_id, get_test_progress), results (get_test_results, list_test_issues, get_test_issue, why_could_not_tell), fixing (send_to_github or send_to_notion: preview first, then send with the hash; mark_fix_shipped; retest), report (get_test_report), automate (set_schedule, pause_schedule). " +
       "Rules: read plan_test's estimate and show it to the person before start_test; never describe a test visitor as a real visitor (they are simulated); a result with only counts stays counts; could not tell is never a pass; not checked is never a pass. " +
       "You cannot turn on a live-site switch or a test-payment tick, or give a password: those are the owner's, in the app. With the confirm permission the owner ticked, you also confirm a goal's steps (confirm_test_goal), mark a profile read (read_kind_profile) and allow test visitors to do everything on the site's own address (allow_on_own_address): each only exactly what you read (its hash, its warning), and the owner sees each as done by you and can undo it. Every call you make shows in the app under Recent agent actions. Tools marked (legacy) are the old product's; they keep working. " +
-      "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), show the clickable link in chat and call sign_in_status with wait=true immediately. " +
-      "With no account, call start_free (a free project, no card), show the clickable link and code in chat and wait for a reply before start_free_status; " +
+      "Not connected yet? If the person has a RevealWhy account, call sign_in (one link; they pick the product and tick what you may do), paste the full approval address in chat on its own line and call sign_in_status with wait=true immediately. " +
+      "With no account, call start_free (a free project, no card), paste the full approval address and code in chat and wait for a reply before start_free_status; " +
       "after that, get_tracking_snippet gives the code to add to the site. " +
       "\"Connect my Notion\" or \"connect GitHub\": call connect_notion or connect_github, give the person the one link, then connection_status. " +
       "Never ask the person for a key, token or password, and never paste one into the chat: every connection is approved in the browser.",
@@ -331,7 +333,7 @@ const projectIdInput = z
 // their product and ticks what the assistant may do. Only one start waits at a time, whichever kind.
 type Mode = "free" | "sign_in";
 type Upgrade = { inPlace?: boolean; project: string; scopes: string[] };
-const editHelp = 'If the owner wants to save this journey and editing is missing, call the existing MCP tool sign_in with arguments {"change_access":true,"scopes":["write:jobs"]}. There is no separate change_access tool. Show the clickable link and code immediately. After approval call sign_in_status, verify the product and editing access, then preview again before saving.';
+const editHelp = 'If the owner wants to save this journey and editing is missing, call the existing MCP tool sign_in with arguments {"change_access":true,"scopes":["write:jobs"]}. There is no separate change_access tool. Paste the full approval address on its own line and the code immediately. After approval call sign_in_status, verify the product and editing access, then preview again before saving.';
 type Pending = { accessUntil?: number; staging?: boolean; upgrade?: Upgrade; claimCode: string; userCode: string; verifyUrl: string; expiresAt: number; mode: Mode };
 let pendingClaim: Pending | null = null;
 
@@ -398,11 +400,14 @@ const waitHint = (retryAfter: string | null) => {
 const statusTool = (m: Mode) => (m === "sign_in" ? "sign_in_status" : "start_free_status");
 
 function approvalMessage(p: Pending) {
-  return `[Open RevealWhy to approve access](${p.verifyUrl})
+  // 22 Dec (owner): assistants showed "open the link" with no visible address; the address is printed in full, on its own line
+  return `Open this address to approve access:
+
+${p.verifyUrl}
 
 Match code **${p.userCode}**. ${p.staging ? "Check the staging product and select Allow staging tests within 5 minutes. This covers roles, accounts, journeys, evidence and test messages." : "Check the product and permissions."} ${p.staging ? "" : p.mode === "sign_in" ? "Extra permissions are available for the first 5 minutes." : "Free plan, one project, no card."}
 
-Show this clickable link and code in chat as a fallback. Do not create a questionnaire or ask the user to tick all boxes. ${p.mode==="sign_in"?"Call sign_in_status with wait=true after showing the link. No chat confirmation needed.":"End your turn. Only after the user replies, call start_free_status."} Do not start a second request.`;
+Paste the full address above into chat exactly as written, on its own line, never hidden behind link text, together with the code. Do not create a questionnaire or ask the user to tick all boxes. ${p.mode==="sign_in"?"Call sign_in_status with wait=true after showing the link. No chat confirmation needed.":"End your turn. Only after the user replies, call start_free_status."} Do not start a second request.`;
 }
 
 // A client-side URL prompt also works when the MCP process runs on another machine.
@@ -593,6 +598,7 @@ function saveCredentials(apiKey: string, projectId: string, via: Mode, grant: { 
 
 // F18: what a signed-in key may do, in plain words (never a raw scope name)
 export { plainScopes } from "./plain-scopes.js";
+import { grantOutcome, missingScopeSentence, signInScopes } from "./access-gaps.js";
 
 let checking:Promise<ToolResult>|undefined;
 async function pollSignIn(wait:boolean){
@@ -656,21 +662,23 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
     const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
     clearPending();
     if (r.data?.api_key || r.data?.status !== "extended" || r.data.project_id !== project ||
-        !Array.isArray(r.data.scopes) || !scopes.every(s=>r.data.scopes.includes(s)) ||
+        !Array.isArray(r.data.scopes) || !grantOutcome(scopes,r.data.scopes).usable ||
         !API_KEY || savedCredentials().api_key !== API_KEY ||
         (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)))
       return text("Could not verify the permission update. Keep the draft and verify the original connection.",true);
     if (!saveCredentials(API_KEY,project,"sign_in",r.data)) return text("Updated on the server. Could not refresh local permissions.",true);
-    return text(currentAccess()+" Resume the confirmed operation with the same preview ID. If it expired or the catalog changed, preview again.");
+    // lane 9: the owner grants what they tick; a partial grant is used and the rest is said once
+    const partial=grantOutcome(scopes,r.data.scopes).sentence;
+    return text(currentAccess()+(partial?" "+partial:"")+" Resume the confirmed operation with the same preview ID. If it expired or the catalog changed, preview again.");
   }
   if (r.status === 200 && r.data?.api_key && r.data?.project_id) {
     if (mode === "sign_in") {
       const upgrade = pendingClaim.upgrade;
       if (upgrade && (upgrade.project !== r.data.project_id || upgrade.project !== DEFAULT_PROJECT_ID ||
           savedCredentials().api_key !== API_KEY || KEY_SOURCE === "env" ||
-          !Array.isArray(r.data.scopes) || !upgrade.scopes.every(s => r.data.scopes.includes(s)))) {
+          !Array.isArray(r.data.scopes) || !grantOutcome(upgrade.scopes, r.data.scopes).usable)) {
         clearPending();
-        return text("Approval did not match the current product and all requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review access in Settings before retrying.", true);
+        return text("Approval did not match the current product, the owner approved none of the requested permissions, or the connection changed. Kept the previous connection. Nothing was imported. Review access in Settings before retrying.", true);
       }
       const expected = new URL(pendingClaim.verifyUrl).searchParams.get("site");
       if (expected && (!URL.canParse(r.data.project_site) || new URL(r.data.project_site).origin !== expected)) {
@@ -691,7 +699,7 @@ async function startFreeStatus(mode: Mode = "free"): Promise<ToolResult> {
       const can = Array.isArray(r.data.scopes) ? plainScopes(r.data.scopes) : "read results";
       const name = typeof r.data.project_name === "string" && r.data.project_name ? r.data.project_name : r.data.project_id;
       return text(
-        `Signed in to ${untrusted(name)}. I can ${can}. ${r.data.project_site ? "Website " + untrusted(r.data.project_site) + ". " : ""}${Array.isArray(r.data.scopes) && !r.data.scopes.includes("write:job_import") ? "Saving journey results is off. " : ""}The owner can take this back any time in RevealWhy, in the product's Settings where its keys are listed. ` +
+        `Signed in to ${untrusted(name)}. I can ${can}. ${r.data.project_site ? "Website " + untrusted(r.data.project_site) + ". " : ""}${Array.isArray(r.data.scopes) && !r.data.scopes.includes("write:job_import") ? "Saving journey results is off. " : ""}The owner can take this back any time in RevealWhy, in the product's Settings, under Coding agents. ` +
           `${kept ? "This approval also works for the journey CLI. Use connect.mjs reuse --run-site with the approved website. Do not start a second login for screenshots or upload." : "The key could not be saved, so it lasts for this session only."}` +
           `${replaced ? " The key this session had before still works until the owner removes it there." : ""}`,
       );
@@ -836,7 +844,7 @@ async function runTool(def: ToolDef, args: Record<string, any>): Promise<ToolRes
   }
   if (def.special === "start_free") return startFree();
   if (def.special === "start_free_status") return startFreeStatus();
-  if (def.special === "sign_in") return startFree("sign_in", args.manage_journeys === true ? ["read:job_check","run:tests","write:job_import","write:jobs","write:accounts","write:setup"] : Array.isArray(args.scopes) ? args.scopes : [], typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true,typeof args.product_hint==="string"?args.product_hint:undefined);
+  if (def.special === "sign_in") return startFree("sign_in", signInScopes(args), typeof args.site === "string" ? args.site : undefined, args.change_access === true,args.test_staging === true,typeof args.product_hint==="string"?args.product_hint:undefined);
   if (def.special === "sign_in_status") return pollSignIn(args.wait===true);
   if (def.handler) {
     if (!API_KEY) return text("Not signed in yet: call sign_in first (or start_free for a new free project).", true);

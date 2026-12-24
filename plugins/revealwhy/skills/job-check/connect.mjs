@@ -6,6 +6,15 @@
  *        Writes into the run: job-check-result.json (job-check-result/2, vendor/job-check-result.ts), findings.json and
  *        inventory.json (jobs.yaml as JSON). Local only: no network. Prints {result, findings, jobs, keep}; "keep" says
  *        whether the run has something to keep.
+ *        It saves what each walk's own record supports (walk.json and actions.jsonl, written by the driver; witness.mjs):
+ *        a done needs every done-when item seen after the start, with a picture; a not done needs a walk the product or
+ *        the visitor ended (a walk with an interruption code is could not tell, with that code). Each verdict it changed
+ *        is listed under "adjusted". A not done whose give-up has no cause the driver recorded (its patience budget, a
+ *        covered control, a server answer, a press that changed nothing: witness.mjs recordedCause) waits for a second
+ *        fresh visitor: then nothing is written and the slots are listed under "secondWalk". The summary's severity and
+ *        strength words do not decide it. The measured viewport names the device.
+ *        Added to job-check-result/2, all optional for the server: result.plugin {name, version}, result.build {mark,
+ *        markAtEnd}, run.doneWhenSeen, run.interruption, run.viewport, step.frameCheck, finding.anchor {kind, path, control}.
  *   node connect.mjs status  [--repo <folder>]
  *        Whether this repository is linked and this machine holds the linked product's key. No network.
  *   node connect.mjs start   --run-site <the run's site> [--host <https://…>]
@@ -25,7 +34,7 @@
  *
  * Server contract (Engine, 5 Dec; built against the self-test's stub, test/stub-revealwhy.mjs):
  *   POST /api/free/start {client:"job-check", mode:"sign_in", scopes}        → 201 {claim_code, user_code, verify_url, expires_in, interval}
- *   GET  /api/projects/:id/jobs                                              → {version, roles, jobs} (version null: no list yet)
+ *   GET  /api/projects/:id/jobs                                              → {version, roles, jobs, visitorPatience?} (version null: no list yet)
  *   PUT  /api/projects/:id/jobs {base_version, schema:"job-list/1", roles, jobs, source:"plugin"}
  *        → 201 {version} | 409 {code:"stale_version", current} | 400 {code, path, problems} | 403 (the key lacks write:jobs)
  * J3: `connect.mjs jobs pull` keeps the product's stored list in <repo>/.job-check/jobs.json (and its version in
@@ -46,10 +55,15 @@
 import { conflicts } from './meaning.mjs';
 import { fileURLToPath } from 'node:url';
 import { validActorChecks } from './actor-checks.mjs';
+import { framesOfStories, storiesOfRun } from './parties/story.mjs';
+import { anchorOf, deviceOfViewport, doneWhenSupport, INTERRUPTIONS, pluginInfo, recordedCause, WALK_SCHEMA } from './witness.mjs';
+import { withPatience, stepRealism, evidenceRealism, walkDir, believedDone, slowStep } from './visitor/realism-result.mjs'; // lane 6
+import { nextPerson } from './visitor/people.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { asVisitorResult, GAVE_UP } from './gates/visitor-stop.mjs';
 import * as http from 'node:http';
 if (process.env.NODE_USE_ENV_PROXY !== '0' && (process.env.HTTPS_PROXY || process.env.https_proxy)) http.setGlobalProxyFromEnv?.();
 
@@ -60,15 +74,23 @@ export const SCOPES = ['read:attention', 'write:job_import', 'read:job_check', '
 export const RESULT_SCHEMA = 'job-check-result/2';
 // W2: /2 adds RouteRun.cite and the visitor's step why/expected, and numbers each attempt; a /1 run folder still uploads
 const RESULT_SCHEMAS = ['job-check-result/1', RESULT_SCHEMA];
-export const FINDING_KINDS = ['hidden_way', 'misread_word', 'dead_end', 'permission_dead_end', 'no_effect', 'route_disagrees', 'assistant_off_task', 'contradicting_status', 'covered_action'];
+export const FINDING_KINDS = ['hidden_way', 'misread_word', 'dead_end', 'permission_dead_end', 'no_effect', 'route_disagrees', 'assistant_off_task', 'contradicting_status', 'covered_action', 'slow_response', 'unclear_words'];
 // the kind /2 added (the banner rule, the coordinator's final ruling of 12 Dec: a key action hidden behind a cookie banner,
 // a chat window or another box), with its /1 kind: `result --kinds v1` writes it for a RevealWhy that does not read it
 // yet (coveredBy and the finding's words keep what covered the press)
 export const NEW_KINDS = { covered_action: 'hidden_way' };
+/** Kinds added later (slow_response: only from a recorded time; unclear_words: a control or a message that does not say what it
+ * does or what to do next), with the /1 kind `--kinds v1` writes. RevealWhy keeps a kind it does not know as a plain finding. */
+export const LATER_KINDS = { slow_response: 'no_effect', unclear_words: 'misread_word' };
+const wireKind = (kind, kinds) => (kinds === 'v1' ? NEW_KINDS[kind] ?? LATER_KINDS[kind] ?? kind : kind);
 const COVER_KINDS = ['consent', 'chat', 'other'];
 export const STRENGTHS = ['measured', 'accessibility_tree', 'before_after', 'visual'];
 /** findings.md's severities ("blocks the job" …), on the wire as RevealWhy's words. */
 export const SEVERITIES = ['blocks_the_job', 'hidden_way', 'misread', 'extra_steps'];
+/** A remark about something concrete on a screen that stopped nobody. It goes out as the mildest severity the server knows,
+ * with `minor: true` beside it, and changes no verdict. */
+const MINOR = 'minor';
+const wireSeverity = (x) => (severityOf(x) === MINOR ? 'extra_steps' : severityOf(x));
 const severityOf = (x) => String(x ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
 const MAX_MANIFEST = 2 * 1024 * 1024;
 
@@ -144,6 +166,15 @@ async function call(host, method, p, { token, json, body, type, apiKeyHeader } =
 
 const VERDICT_OF = { done: 'done', 'done with a struggle': 'done_with_struggle', 'not done': 'not_done', could_not_tell: 'could_not_tell', 'could not tell': 'could_not_tell', 'reached the send step': 'could_not_tell', 'skipped (budget)': 'could_not_tell' };
 const ROUTE_OF = { menus: 'screen', screen: 'screen', help: 'help', assistant: 'assistant' };
+/** What each interruption code means for the verdict, in the words the page shows. */
+const WHY_INTERRUPTED = {
+  site_unreachable: 'The site did not answer (before or after the walk), so this walk says nothing about the product.',
+  sign_in_failed: 'The test account could not sign in, so the journey was not walked as that role.',
+  session_expired: 'The test session was lost during the walk and could not be restored.',
+  our_guard: 'Our own safety stop ended this walk, not the product.',
+  budget: 'The walk used up its step budget before the journey ended.',
+  build_changed: 'The site was updated during the walk (its build mark changed), so the walk mixes two builds. Walk it again.',
+};
 
 /** The job's verdict over its runs: shared/results/job-check.ts jobVerdict, the same rule line for line (types dropped). */
 export function jobVerdict(runs) {
@@ -333,12 +364,15 @@ const actionsOf = (walkDir) =>
  *            why, cite: [log lines], struggle?: [..], visitorSaid?, wordsNotUnderstood?: [..],
  *            lostAt?: { line, control }, key?: [log line | { line, caption (cut to 120 on a word) }, ≤ 8 with the stuck one] }], routesNotRun?: [{ route, why }],
  *            summary? (≤ 160), doneWhenMet?: [true|false, one per done_when item of the job list] }],
- *   findings: [{ id, jobId, route, kind (FINDING_KINDS), severity ("blocks the job"|"hidden way"|"misread"|"extra steps"), strength (STRENGTHS), place, words,
+ *   findings: [{ id, jobId, route, kind (FINDING_KINDS), severity ("blocks the job"|"hidden way"|"misread"|"extra steps"|"minor"), strength (STRENGTHS), place, words,
  *                evidence: [{ walk, line }], certainty?: "seen once"|"confirmed", status?, firstSeen?, lastSeen?, issue?,
  *                title? (≤ 90), impact? (≤ 160), change? (≤ 200) }] }
  */
 export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}) {
   const problems = [];
+  const adjusted = []; // each verdict the record did not support: {job, route, walk, from, to, why}
+  const secondWalk = []; // each slot that needs a second fresh visitor before this run can be saved
+  const records = []; // the walks' own records (walk.json), for the result's build mark
   // the results page's plain words (all optional; the page falls back without them): checked for length here
   const plain = (v, max, where) => {
     if (v === undefined || v === null) return undefined;
@@ -360,10 +394,18 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
   const jobs = (summary.jobs ?? []).map((j) => {
     if (j.actorChecks !== undefined && !validActorChecks(j.actorChecks)) problems.push(j.id + ": invalid actorChecks");
     if (!safeId(j.id)) problems.push(`job id "${j.id}"`);
+    // lane 6: each route's verdict as its patience record allows, with the record and the way (visitor/realism-result.mjs)
+    j = { ...j, routes: (j.routes ?? []).map((r) => { const d = walkDir(run, r.walk); return d ? withPatience(r, d, actionsOf(d)) : r; }) };
     const attempts = {}; // per route: the nth walk of that route for this job is attempt n
     // G34: a route not walked (budget) is no run: it goes to routesNotRun with its why, never could_not_tell
-    const notWalked = (j.routes ?? []).filter((r) => r.verdict === 'skipped (budget)').map((r) => ({ route: ROUTE_OF[r.route] ?? r.route, why: 'Not walked: this run\u2019s budget ran out first.' }));
-    const runs = (j.routes ?? []).filter((r) => r.verdict !== 'skipped (budget)').map((r) => {
+    // lane 9: a visitor's own stop (could not find, did not wait, lost patience) is the result, not "could not tell"
+    const routes = (j.routes ?? []).map((r) => {
+      let lines = [];
+      try { lines = r?.walk ? actionsOf(walkOf(r.walk)) : []; } catch { /* the walk's folder is checked below */ }
+      return asVisitorResult(r, lines);
+    });
+    const notWalked = routes.filter((r) => r.verdict === 'skipped (budget)').map((r) => ({ route: ROUTE_OF[r.route] ?? r.route, why: 'Not walked: this run\u2019s budget ran out first.' }));
+    const runs = routes.filter((r) => r.verdict !== 'skipped (budget)').map((r) => {
       const route = ROUTE_OF[r.route];
       const verdict = VERDICT_OF[r.verdict];
       if (r.by !== undefined && !['agent', 'simulation'].includes(r.by)) problems.push(j.id + ': a plugin run must be agent or simulation');
@@ -373,6 +415,9 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
       if (!cite.length) problems.push(`${j.id} ${r.route}: the verdict cites no action-log line`);
       const dir = walkOf(r.walk);
       const lines = actionsOf(dir);
+      // the driver's own record of this walk (witness.mjs); a walk without one supports neither done nor not done
+      const rec = (() => { const w = readJson(path.join(dir, 'walk.json')); return w?.schema === WALK_SCHEMA ? w : null; })();
+      if (rec) records.push(rec);
       // Only accept paired frames in this walk. Retain the observation, not raw page text.
       const seen = new Set();
       for (const line of lines) for (const hit of Array.isArray(line.meaning) ? line.meaning : []) {
@@ -392,9 +437,10 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
       for (const c of cite) if (!lines.some((l) => l.line === c)) problems.push(`${j.id} ${r.route}: cited line ${c} is not in ${r.walk}/actions.jsonl`);
       const steps = lines
         .filter((l) => !['start', 'stop'].includes(l.action))
-        .map((l, i, all) => ({ n: l.line, verb: l.action, control: l.name ?? l.label ?? null, page: l.screen ?? '', pageName: l.title ?? null, shot: l.screenshot ? `${r.walk}/${l.screenshot}` : null, why: String(l.visitorWhy ?? ''), expected: String(l.expected ?? ''), changed: i === 0 ? true : (all[i - 1].screen !== l.screen || all[i - 1].screenshot !== l.screenshot), refused: l.result === 'refused' || l.result === 'stopped by our guard' ? l.why ?? l.result : null }));
+        .map((l, i, all) => ({ n: l.line, verb: l.action, control: l.name ?? l.label ?? null, page: l.screen ?? '', pageName: l.title ?? null, shot: l.screenshot ? `${r.walk}/${l.screenshot}` : null, ...(l.frameCheck === 'ok' || l.frameCheck === 'flat' ? { frameCheck: l.frameCheck } : {}), why: String(l.visitorWhy ?? ''), expected: String(l.expected ?? ''), changed: i === 0 ? true : (all[i - 1].screen !== l.screen || all[i - 1].screenshot !== l.screenshot), refused: l.result === 'refused' || l.result === 'stopped by our guard' ? l.why ?? l.result : null }));
       for (const st of steps) {
         const l = lines.find(line => line.line === st.n);
+        Object.assign(st, stepRealism(dir, l)); // lane 6: load, candidates, firstLook, attention
         const box = l?.targetBox, {width, height} = l?.viewport ?? {};
         if (!st.shot || l.screenChanged !== false || !box || !width || !height || !['click','tap','press'].includes(l.action) || st.refused) continue;
         const left = Math.max(0, box.x), top = Math.max(0, box.y);
@@ -415,7 +461,10 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
         }
         return Number(x);
       });
-      const keyLines = [...new Set([...keyGiven, ...(r.lostAt ? [Number(r.lostAt.line)] : [])])];
+      // where the walk stopped: the summary's lostAt, or for a not done without one the last cited step (from the log)
+      let lostLine = r.lostAt ? Number(r.lostAt.line) : verdict === 'not_done' && steps.some((st) => st.n === cite.at(-1)) ? cite.at(-1) : null;
+      let lostControl = r.lostAt?.control ?? (lostLine === null ? null : steps.find((st) => st.n === lostLine)?.control ?? null);
+      const keyLines = [...new Set([...keyGiven, ...(lostLine !== null ? [lostLine] : [])])];
       if (keyLines.length > 8) problems.push(`${j.id} ${r.route}: at most 8 key frames per run (the stuck step counts)`);
       for (const k of keyLines) if (!steps.some((st) => st.n === k)) problems.push(`${j.id} ${r.route}: key frame ${k} is not a step of ${r.walk}`);
       for (const st of steps)
@@ -426,6 +475,52 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
         }
       const why = r.verdict === 'reached the send step' ? 'We stopped before the final send (sending is off on this site).' : r.verdict === 'skipped (budget)' ? 'Not walked: this run\u2019s budget ran out first.' : String(r.why ?? '');
       const shots = steps.filter((s) => s.shot);
+      // ── the verdict the record supports ──
+      const code = INTERRUPTIONS.includes(rec?.interruption) ? rec.interruption : null;
+      const listed = listJobs?.find((x) => x.id === j.id)?.done_when;
+      let finalVerdict = verdict;
+      let finalWhy = why;
+      let interruption = null;
+      const refuse = (reason, withCode = false) => {
+        adjusted.push({ job: j.id, route: r.route, walk: String(r.walk ?? ''), from: r.verdict, to: 'could_not_tell', why: reason });
+        finalVerdict = 'could_not_tell';
+        finalWhy = `Could not tell. ${reason}`;
+        if (withCode) interruption = code;
+      };
+      if (OK(verdict)) {
+        if (code === 'build_changed') refuse(WHY_INTERRUPTED[code], true);
+        else {
+          const support = doneWhenSupport(rec?.doneWhen, listed);
+          const blind = support.ok ? rec.doneWhen.seen.find((e) => { const l = lines.find((x) => x.line === e.step); return !l?.screenshot || l.frameCheck === 'flat'; }) : null;
+          const believed = support.ok ? null : believedDone(rec, code, lines, r.verdict); // lane 6: failed like a user is the result
+          if (believed) {
+            adjusted.push({ job: j.id, route: r.route, walk: String(r.walk ?? ''), from: r.verdict, to: 'not_done', why: believed.why });
+            finalVerdict = 'not_done';
+            finalWhy = `${believed.why} ${support.why}`;
+            r = { ...r, believedDone: { step: believed.step, claimed: believed.claimed } };
+            if (lostLine === null && believed.step !== null) [lostLine, lostControl] = [believed.step, steps.find((st) => st.n === believed.step)?.control ?? null];
+          } else if (!support.ok) refuse(`The visitor reported "${r.verdict}", and the driver's record does not support it. ${support.why}`);
+          else if (blind) refuse(`The visitor reported "${r.verdict}", but there is no picture of the screen that showed the done-when words (step ${blind.step}).`);
+        }
+      } else if (verdict === 'not_done') {
+        if (!rec) refuse('There is no driver record of how this walk ended (another browser or an older plugin walked it), so it cannot be saved as not done.');
+        else if (code) refuse(WHY_INTERRUPTED[code], true);
+        else if (!rec.ended) refuse('The walk was not stopped through the driver, so how it ended is not on record.');
+      } else if (verdict === 'could_not_tell' && code) interruption = code;
+      else if (verdict === 'could_not_tell' && r.verdict !== 'reached the send step' && !lines.some((l) => l.result === 'stopped by our guard')) {
+        // whatever the summary says, the record decides: the visitor ended the walk, nothing of ours did, and the success was
+        // never on the screen. How it came to stop is not known from the record, so this is a stop like any other: without a
+        // product cause on record it waits for a second visitor.
+        const never = believedDone(rec, code, lines, r.verdict);
+        if (never) {
+          const reason = `The visitor stopped by itself, and the success was never shown. ${doneWhenSupport(rec.doneWhen, listed).why}`;
+          adjusted.push({ job: j.id, route: r.route, walk: String(r.walk ?? ''), from: r.verdict, to: 'not_done', why: reason });
+          finalVerdict = 'not_done';
+          finalWhy = `${reason}${why ? ` ${why}` : ''}`;
+          if (lostLine === null && never.step !== null) [lostLine, lostControl] = [never.step, steps.find((st) => st.n === never.step)?.control ?? null];
+        }
+      }
+      const seenRecord = Array.isArray(rec?.doneWhen?.seen) ? rec.doneWhen.seen.map((e) => (e && Number.isInteger(e.step) ? { step: e.step, onScreenAtStart: e.onScreenAtStart === true } : null)) : null;
       const run = (attempts[route] = (attempts[route] ?? 0) + 1);
       walkRun.set(String(r.walk ?? ''), run);
       // the verdict's cited lines, each with its frame: the episode link (route + run + step + shot)
@@ -437,9 +532,13 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
         route,
         run,
         ...(r.by ? { by: r.by } : {}),
-        verdict,
+        verdict: finalVerdict,
         // could_not_tell in job-check is always ours: our guard, our budget, our look-only rule or a known limit
-        ...(verdict === 'could_not_tell' ? { ours: true } : {}),
+        ...(finalVerdict === 'could_not_tell' ? { ours: true } : {}),
+        ...(finalVerdict === 'not_done' && GAVE_UP.includes(r.gaveUp) ? { gaveUp: r.gaveUp } : {}),
+        // the driver's code for a walk that neither the product nor the visitor ended; never a model's word
+        ...(interruption ? { interruption } : {}),
+        ...(seenRecord ? { doneWhenSeen: seenRecord } : {}),
         // G34: our safety stopped the walk at the send step: its own state on the page, with the step and the control
         ...(r.verdict === 'reached the send step'
           ? (() => {
@@ -447,18 +546,25 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
               return at ? { reachedSend: { step: at.line, control: at.name ?? at.label ?? null } } : {};
             })()
           : {}),
-        why,
+        why: finalWhy,
+        ...(r.patience ? { patience: r.patience, way: r.way } : {}), // lane 6
+        ...(r.believedDone ? { believedDone: r.believedDone } : {}), // lane 6
+        ...(rec?.person?.id ? { person: { id: String(rec.person.id), line: String(rec.person.line ?? '') } } : {}), // who this visitor was within the role
         cite: citeOut,
-        // Use the named device or observed viewport. Missing evidence stays unknown.
+        // The measured viewport names the device. A summary that names another is an error; only a walk with no
+        // measurement at all (an older log) keeps the device it was given. Missing evidence stays unknown.
         ...(() => {
-          const vp = lines.find((l) => l.viewport && Number(l.viewport.width) > 0 && Number(l.viewport.height) > 0)?.viewport;
+          const ok = (v) => v && Number(v.width) > 0 && Number(v.height) > 0;
+          const vp = ok(rec?.viewport) ? rec.viewport : lines.find((l) => ok(l.viewport))?.viewport;
           const viewport = vp ? { width: Math.round(Number(vp.width)), height: Math.round(Number(vp.height)) } : null;
-          const device = DEVICES.includes(r.device) ? r.device : viewport ? (viewport.width < 600 ? 'phone' : viewport.width < 1024 ? 'tablet' : 'computer') : undefined;
+          const measured = deviceOfViewport(viewport);
+          if (measured && DEVICES.includes(r.device) && r.device !== measured) problems.push(`${j.id} ${r.route}: the summary says ${r.device}, but the walk measured a ${viewport.width}x${viewport.height} screen (${measured})`);
+          const device = measured ?? (DEVICES.includes(r.device) ? r.device : undefined);
           return { device, ...(viewport ? { viewport } : {}) };
         })(),
         struggle: r.struggle ?? [],
         steps,
-        lostAt: r.lostAt ? { page: lines.find((l) => l.line === r.lostAt.line)?.screen ?? '', control: r.lostAt.control ?? null, step: Number(r.lostAt.line) } : null,
+        lostAt: lostLine !== null ? { page: lines.find((l) => l.line === lostLine)?.screen ?? '', control: lostControl, step: lostLine } : null,
         wordsNotUnderstood: r.wordsNotUnderstood ?? [],
         misreads: [],
         visitorSaid: r.visitorSaid ?? null,
@@ -470,6 +576,24 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
       };
     });
     if (!runs.length) return null; // G34: a job with no route walked is left out (the server carries it as not checked)
+    // ── a judgment needs a second witness; a recorded fact stands on one walk ──
+    // Decided from the walk's own record (witness.mjs recordedCause), never from the summary's severity or strength
+    // words: a slot (route and device) whose only told walk reads not done is saved when the driver measured the cause
+    // of the give-up (the causes are listed there, and patience running out is not one of them). When the walk's end rests on the visitor's own account alone, a second fresh visitor walks the slot first. Visitors are
+    // never steered onto one another's way: each walk is saved with the way it took.
+    const nameOf = Object.fromEntries((j.routes ?? []).map((r) => [ROUTE_OF[r.route], r.route]));
+    const walkOfRun = new Map((j.routes ?? []).filter((r) => r.verdict !== 'skipped (budget)').map((r, i) => [runs[i], String(r.walk ?? '')]));
+    for (const key of new Set(runs.map((x) => slotKey(x.route, x.device ?? 'unknown')))) {
+      const told = runs.filter((x) => slotKey(x.route, x.device ?? 'unknown') === key && x.verdict !== 'could_not_tell');
+      if (told.length !== 1 || told[0].verdict !== 'not_done') continue;
+      const [lone] = told;
+      // one place decides (witness.mjs recordedCause): a cause the driver recorded stands on one walk; a give-up or a stop
+      // on the visitor's own account is one person's behaviour and waits for a second fresh visitor
+      const dir = walkOf(walkOfRun.get(lone));
+      const cause = recordedCause(actionsOf(dir), lone.lostAt?.step ?? null, readJson(path.join(dir, 'patience.json')), { believedDone: !!lone.believedDone });
+      const next = nextPerson(j.id, lone.person ? [lone.person.id] : []);
+      if (!cause) secondWalk.push({ person: { JC_PERSON: next.id, line: next.line }, job: j.id, route: nameOf[lone.route] ?? lone.route, device: lone.device ?? 'unknown', why: lone.patience?.gaveUp ? 'one visitor gave up here (its patience ran out) and the driver recorded no product cause: a second visitor shows whether people split at this screen' : 'not done on the visitor\u2019s own account: the driver recorded no cause for the give-up' });
+    }
     const jv = jobVerdict(runs);
     const summaryLine = plain(j.summary, 160, `${j.id}: summary`);
     let met;
@@ -479,12 +603,22 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
       else if (!Array.isArray(items) || items.length !== j.doneWhenMet.length) problems.push(`${j.id}: doneWhenMet has one true/false per done_when item of the job list (${Array.isArray(items) ? items.length : 'none'})`);
       else met = j.doneWhenMet;
     }
+    // what the record says of each done-when item: met only when a walk that reads done saw it appear. The summary may
+    // lower an item (the words appeared and the result is still wrong), never raise one the record does not hold.
+    const listedItems = listJobs?.find((x) => x.id === j.id)?.done_when;
+    if (Array.isArray(listedItems) && listedItems.length && runs.some((x) => x.doneWhenSeen?.length === listedItems.length)) {
+      const onRecord = listedItems.map((_, i) => runs.some((x) => OK(x.verdict) && x.doneWhenSeen?.[i] && !x.doneWhenSeen[i].onScreenAtStart));
+      met = met ? met.map((m, i) => m && onRecord[i]) : onRecord;
+    }
     return { id: j.id, side: String(j.role ?? ''), goal: String(j.goal ?? ''), verdict: jv.verdict, why: jv.why, ...(summaryLine ? { summary: summaryLine } : {}), ...(met ? { doneWhenMet: met } : {}), ...(j.actorChecks ? { actorChecks: j.actorChecks } : {}), runs, routesNotRun: [...(j.routesNotRun ?? []).map((x) => ({ route: ROUTE_OF[x.route] ?? x.route, why: x.why })), ...notWalked], costUsd: 0 };
   });
   const walkedJobs = jobs.filter(Boolean);
   const findings = [...(summary.findings ?? []), ...reviews].map((f) => {
     if (!FINDING_KINDS.includes(f.kind)) problems.push(`${f.id}: kind "${f.kind}" (one of ${FINDING_KINDS.join(', ')})`);
-    if (!SEVERITIES.includes(severityOf(f.severity))) problems.push(`${f.id}: severity "${f.severity}" (one of blocks the job, hidden way, misread, extra steps)`);
+    if (![...SEVERITIES, MINOR].includes(severityOf(f.severity))) problems.push(`${f.id}: severity "${f.severity}" (one of blocks the job, hidden way, misread, extra steps, minor)`);
+    const minor = severityOf(f.severity) === MINOR;
+    if (minor && !/["\u201c\u00ab].+["\u201d\u00bb]/s.test(String(f.words ?? ''))) problems.push(`${f.id}: a minor finding quotes the control or message on the screen it is about`);
+    if (f.kind === 'slow_response' && f.strength !== 'measured') problems.push(`${f.id}: slow_response has strength measured`);
     if (!STRENGTHS.includes(f.strength)) problems.push(`${f.id}: strength "${f.strength}" (one of ${STRENGTHS.join(', ')})`);
     if (!(f.evidence ?? []).length) problems.push(`${f.id}: no evidence`);
     // a covered press: its coveredBy (kind, the covered control, the cover's words) and its kind agree
@@ -493,8 +627,10 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
       if (!c || !COVER_KINDS.includes(c.kind) || (c.control !== undefined && typeof c.control !== 'string') || typeof c.words !== 'string') problems.push(`${f.id}: coveredBy is {kind: consent|chat|other, control (when known), words}`);
       else if (f.kind !== 'covered_action') problems.push(`${f.id}: a covered press is kind covered_action`);
     } else if (NEW_KINDS[f.kind]) problems.push(`${f.id}: kind ${f.kind} needs its coveredBy (from the covered action-log line)`);
-    const evidence = (f.evidence ?? []).map((e) => {
+    let firstLine = null;
+    const evidence = (f.evidence ?? []).map((e, i) => {
       const l = actionsOf(walkOf(e.walk)).find((x) => x.line === Number(e.line));
+      if (i === 0) firstLine = l ?? null;
       if (!l) problems.push(`${f.id}: evidence line ${e.line} is not in ${e.walk}/actions.jsonl`);
       // the spot on that screenshot: the pressed element's box (viewport CSS pixels, as the screenshot is taken), only when
       // the press left the screen as it was (the box still points at the element), clipped to the screenshot
@@ -509,10 +645,16 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
         const h = Math.min(vh, tb.y + tb.h) - y;
         if (w > 0 && h > 0) box = { x, y, w, h };
       }
-      return { route: ROUTE_OF[f.route] ?? 'screen', run: walkRun.get(String(e.walk ?? '')) ?? 1, step: Number(e.line), shot: l?.screenshot ? `${e.walk}/${l.screenshot}` : null, ...(box ? { box } : {}) };
+      return { route: ROUTE_OF[f.route] ?? 'screen', run: walkRun.get(String(e.walk ?? '')) ?? 1, step: Number(e.line), shot: l?.screenshot ? `${e.walk}/${l.screenshot}` : null, ...(box ? { box } : {}), ...evidenceRealism(l), ...(f.kind === 'slow_response' && slowStep(l) ? { measured: slowStep(l).measured } : {}) };
     });
+    if (minor && !evidence.some((e) => e.shot)) problems.push(`${f.id}: a minor finding needs the picture of the screen it is about`);
+    if (f.kind === 'slow_response' && !(f.evidence ?? []).some((e) => slowStep(actionsOf(walkOf(e.walk)).find((x) => x.line === Number(e.line))))) problems.push(`${f.id}: slow_response needs a recorded time: an evidence line whose press took longer than people expect ("waited", with "beyond" above 0, in actions.jsonl)`);
     const words3 = { title: plain(f.title, 90, `${f.id}: title`), impact: plain(f.impact, 160, `${f.id}: impact`), change: plain(f.change, 200, `${f.id}: change`) };
-    return { f, evidence, words3 };
+    // its identity: the kind, the screen and the pressed control of the first evidence step, from the log (never the words)
+    const anchor = anchorOf(wireKind(f.kind, kinds), firstLine);
+    // "confirmed" is a count of walks, not a claim: evidence from two different walks
+    const walksSeen = new Set((f.evidence ?? []).map((e) => String(e.walk ?? ''))).size;
+    return { f, evidence, words3, anchor, walksSeen };
   });
   const now = new Date().toISOString();
   const result = {
@@ -523,20 +665,28 @@ export function buildResult(run, summary, { kinds = 'v2', listJobs = null } = {}
     finishedAt: summary.finishedAt ?? now,
     model: plain(summary.model, 400, 'model') ?? 'Local job-check · model not reported',
     vision: true,
-    runsPerRoute: 1,
+    runsPerRoute: Math.max(1, ...walkedJobs.flatMap((j) => [...new Set(j.runs.map((x) => slotKey(x.route, x.device ?? 'unknown')))].map((k) => j.runs.filter((x) => slotKey(x.route, x.device ?? 'unknown') === k).length))),
+    plugin: pluginInfo(),
+    // the build that was walked: the mark the first walk began on and the mark the last walk ended on
+    ...(() => {
+      const byStart = [...records].sort((a, b) => String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? '')));
+      const mark = byStart.find((w) => typeof w.build?.mark === 'string')?.build.mark;
+      const markAtEnd = byStart.findLast((w) => typeof w.build?.markAtEnd === 'string')?.build.markAtEnd;
+      return mark && markAtEnd ? { build: { mark, markAtEnd } } : {};
+    })(),
     caps: { perJobUsd: 0, perRunUsd: 0 },
     costUsd: 0,
     notes: [...(summary.notes ?? []), 'Local job-check. See the run notes for the method and any independent review.'],
     jobs: walkedJobs,
-    findings: findings.map(({ f, evidence, words3 }) => ({ ...Object.fromEntries(Object.entries(words3).filter(([, v]) => v)), id: f.id, jobId: f.jobId, route: ROUTE_OF[f.route] ?? 'screen', kind: kinds === 'v1' && NEW_KINDS[f.kind] ? NEW_KINDS[f.kind] : f.kind, place: String(f.place ?? ''), words: String(f.words ?? ''), evidence, certainty: f.certainty === 'confirmed' ? 'confirmed' : 'seen once', runsSeen: Math.max(1, new Set(evidence.map((e) => e.run)).size), ...(f.coveredBy ? { coveredBy: { kind: f.coveredBy.kind, ...(f.coveredBy.control ? { control: String(f.coveredBy.control).slice(0, 60) } : {}), words: String(f.coveredBy.words).slice(0, 120) } } : {}) })),
+    findings: findings.map(({ f, evidence, words3, anchor, walksSeen }) => ({ ...Object.fromEntries(Object.entries(words3).filter(([, v]) => v)), id: f.id, jobId: f.jobId, route: ROUTE_OF[f.route] ?? 'screen', kind: wireKind(f.kind, kinds), ...(severityOf(f.severity) === MINOR ? { minor: true } : {}), place: String(f.place ?? ''), words: String(f.words ?? ''), evidence, ...(anchor ? { anchor } : {}), certainty: f.certainty === 'confirmed' && walksSeen >= 2 ? 'confirmed' : 'seen once', runsSeen: Math.max(1, walksSeen), ...(f.coveredBy ? { coveredBy: { kind: f.coveredBy.kind, ...(f.coveredBy.control ? { control: String(f.coveredBy.control).slice(0, 60) } : {}), words: String(f.coveredBy.words).slice(0, 120) } } : {}) })),
   };
   const register = {
     schema: 'job-check-findings/1',
     product: result.product,
-    findings: findings.map(({ f, evidence, words3 }) => ({ ...Object.fromEntries(Object.entries(words3).filter(([, v]) => v)), id: f.id, jobId: f.jobId, route: f.route, kind: kinds === 'v1' && NEW_KINDS[f.kind] ? NEW_KINDS[f.kind] : f.kind, severity: severityOf(f.severity), evidence_strength: f.strength, place: f.place ?? '', words: f.words ?? '', evidence, status: f.status ?? 'open', firstSeen: f.firstSeen ?? now.slice(0, 10), lastSeen: f.lastSeen ?? now.slice(0, 10), issue: f.issue ?? null })),
+    findings: findings.map(({ f, evidence, words3, anchor }) => ({ ...Object.fromEntries(Object.entries(words3).filter(([, v]) => v)), id: f.id, jobId: f.jobId, route: f.route, kind: wireKind(f.kind, kinds), severity: wireSeverity(f.severity), ...(severityOf(f.severity) === MINOR ? { minor: true } : {}), evidence_strength: f.strength, place: f.place ?? '', words: f.words ?? '', evidence, ...(anchor ? { anchor } : {}), status: f.status ?? 'open', firstSeen: f.firstSeen ?? now.slice(0, 10), lastSeen: f.lastSeen ?? now.slice(0, 10), issue: f.issue ?? null })),
   };
   const keep = walkedJobs.some((j) => j.runs.some((r) => r.verdict !== 'could_not_tell')) || register.findings.length > 0;
-  return { result, register, problems, keep };
+  return { result, register, problems, keep, adjusted, secondWalk };
 }
 
 // ───────────────────────────── the upload manifest ─────────────────────────────
@@ -570,6 +720,8 @@ export function manifestOf(run, { release, replays, recordings = false } = {}) {
     if (st.shot) shots.add(st.shot);
   }
   for (const f of result.findings) for (const e of f.evidence) if (e.shot) shots.add(e.shot);
+  // lane 8's hook: both sides' frames of every handover in the run's stories go with it
+  for (const p of framesOfStories(result.stories)) shots.add(p);
   for (const p of [...shots].sort()) {
     const abs = path.resolve(run, p);
     if (abs.startsWith(path.resolve(run) + path.sep) && fs.existsSync(abs) && SHOT_TYPE(p)) add(abs, p, SHOT_TYPE(p), 'shot');
@@ -600,7 +752,15 @@ export function manifestOf(run, { release, replays, recordings = false } = {}) {
       }
   }
   // each file once (the server refuses the same bytes twice), with the path the result cites ("J2/004.png"), so the
-  // server can put each picture on its step
+  // server can put each picture on its step. A step whose screenshot repeats an earlier one's bytes (an unchanged page)
+  // cites the kept file: otherwise its picture is lost (21 Dec: three identical home-page frames, two shown as "No screenshot")
+  const kept = new Map();
+  for (const f of files) { const first = files.find((g) => g.sha256 === f.sha256); if (first !== f) kept.set(f.path, first.path); }
+  if (kept.size) {
+    const cite = (v) => { if (Array.isArray(v)) v.forEach(cite); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) {
+      if (/^(shot|firstShot|stopShot)$/.test(k) && typeof x === 'string' && kept.has(x)) v[k] = kept.get(x); else cite(x); } };
+    cite(result); cite(findings);
+  }
   const manifest = { result, inventory, findings, files: files.filter((f, i) => files.findIndex((g) => g.sha256 === f.sha256) === i).map((f) => ({ sha256: f.sha256, bytes: f.bytes, type: f.type, role: f.role, path: f.path })), ...(release ? { release_label: String(release).slice(0, 80) } : {}) };
   const text = JSON.stringify(manifest);
   if (Buffer.byteLength(text) > MAX_MANIFEST) return { error: `the upload is ${Buffer.byteLength(text)} bytes, over 2 MB: send fewer jobs at a time` };
@@ -722,10 +882,10 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     const r = await call(l.host, 'GET', `${base}/jobs`, { token: stored.key });
     if (r.status === 401 || r.status === 403) fail(`RevealWhy refused the key (${r.status}): connect again`);
     if (r.status !== 200 || !r.data) fail(`RevealWhy answered ${r.status}`);
-    const { version = null, roles = [], jobs = [] } = r.data;
+    const { version = null, roles = [], jobs = [], visitorPatience } = r.data;
     if (version === null) { out({ ok: true, version: null, roles: 0, jobs: 0, say: 'no job list is stored for this product yet: push one' }); process.exit(0); }
     fs.mkdirSync(path.dirname(jobsFile()), { recursive: true });
-    fs.writeFileSync(jobsFile(), JSON.stringify({ schema: 'job-list/1', roles, jobs }, null, 1));
+    fs.writeFileSync(jobsFile(), JSON.stringify({ schema: 'job-list/1', roles, jobs, ...(visitorPatience ? { visitorPatience } : {}) }, null, 1));
     fs.writeFileSync(jobsVersionFile(), JSON.stringify({ productId: l.productId, version }, null, 1));
     out({ ok: true, version, roles: roles.length, jobs: jobs.length, file: jobsFile(),
       ...(!jobs.length ? { say: 'No runnable journeys. Restore a journey or add one in RevealWhy before checking.' } : {}) });
@@ -755,12 +915,18 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
   if (!jobsFile || !Array.isArray(jobsFile.jobs)) fail('no jobs: --jobs <jobs.json>, jobs.yaml as JSON (with its jobs list)');
   const kinds = one('--kinds') ?? 'v2';
   if (!['v1', 'v2'].includes(kinds)) fail('--kinds is v2 (the default) or v1 (for a RevealWhy that does not read covered_action yet)');
-  const { result, register, problems, keep } = buildResult(run, summary, { kinds, listJobs: jobsFile.jobs });
+  const { result, register, problems, keep, adjusted, secondWalk } = buildResult(run, summary, { kinds, listJobs: jobsFile.jobs });
   if (problems.length) fail('the summary does not hold up', { problems });
+  // a not done that rests on one visitor's judgment waits for a second witness: nothing is written until then
+  if (secondWalk.length) fail('a second walk is needed before this run can be saved: for each slot below start one more fresh visitor (a new driver, the same journey, route and device; tell it nothing of the first walk), add its route to the summary, and run result again', { secondWalk });
+  // lane 8's hook: a run that walked a scenario with several parties carries each variant's story (journey-story/1)
+  const stories = storiesOfRun(run);
+  if (stories.length) result.stories = stories;
   fs.writeFileSync(path.join(run, 'job-check-result.json'), JSON.stringify(result, null, 1));
   fs.writeFileSync(path.join(run, 'findings.json'), JSON.stringify(register, null, 1));
   fs.writeFileSync(path.join(run, 'inventory.json'), JSON.stringify(jobsFile, null, 1));
-  out({ ok: true, result: path.join(run, 'job-check-result.json'), findings: path.join(run, 'findings.json'), jobs: result.jobs.length, keep });
+  // "adjusted" lists each verdict the driver's record did not support, with the reason: say them to the user as they are
+  out({ ok: true, result: path.join(run, 'job-check-result.json'), findings: path.join(run, 'findings.json'), jobs: result.jobs.length, keep, ...(adjusted.length ? { adjusted } : {}) });
 } else if (cmd === 'status') {
   const l = link();
   const id = l?.productId;
@@ -788,7 +954,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     /* no site to offer */
   }
   writeSecret(PENDING(), JSON.stringify({ host, requestedSite, journeys: has('--journeys'), claim: r.data.claim_code, interval: r.data.interval ?? 3, expiresAt: Date.now() + (r.data.expires_in ?? 600) * 1000 }));
-  out({ say: `[Open RevealWhy to approve access](${url}) — match code **${r.data.user_code}**. Show this link and code in chat now. Wait for the user before calling finish.`, ok:true, userCode:r.data.user_code, verifyUrl:url });
+  out({ say: `Open this address to approve access:\n\n${url}\n\nMatch code **${r.data.user_code}**. Paste the full address above into chat now, exactly as written, on its own line, never hidden behind link text, together with the code. Wait for the user before calling finish.`, ok:true, userCode:r.data.user_code, verifyUrl:url });
 } else if (cmd === 'finish') {
   const p = readJson(PENDING());
   if (!p) fail('no sign-in started: run "connect.mjs start" first');
@@ -881,6 +1047,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     const shown = {
       to: offline ? 'Offline · no destination' : `${l.productName} (${l.host})`,
       jobs: m.manifest.result.jobs.map((j) => `${j.id} ${j.verdict}`),
+      ...(m.manifest.result.stories?.length ? { stories: m.manifest.result.stories.map((s) => `${s.scenario?.id ?? 'scenario'} / ${s.variant?.id ?? 'default'}: ${s.state}`) } : {}),
       findings: m.manifest.result.findings.length,
       files: byType,
       totalBytes: m.files.reduce((s, i) => s + i.bytes, 0),
@@ -908,7 +1075,7 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     const jv = readJson(jobsVersionFile(), null);
     const manifest = jv && jv.productId === l.productId && Number.isInteger(jv.version) && jv.version >= 1 ? { ...m.manifest, jobs_version: jv.version } : m.manifest;
     const r = await call(l.host, 'POST', `${base}/job-import`, { token: stored.key, json: manifest });
-    if (r.status === 429) fail('RevealWhy takes 20 runs per product per day: send this one tomorrow');
+    if (r.status === 429) fail(r.data?.error ?? 'RevealWhy has reached its daily ceiling of saved runs for this product: the run is kept here, send it again later');
     if (r.status === 400) fail(`RevealWhy refused the run: ${r.data?.code ?? 'invalid'}${r.data?.path ? ` at ${r.data.path}` : ''}`);
     if (r.status === 401) fail('RevealWhy rejected this connection. Keep the results locally and confirm the original account before renewing.');
     if (r.status === 403) fail('RevealWhy refused this upload. Check saving permission for this product. Do not request a second upload key.');
@@ -955,7 +1122,11 @@ if (!process.argv[1] || !fs.existsSync(process.argv[1]) || fs.realpathSync(proce
     const checkPage = appCheck ?? onHost(checkRel) ?? onHost(`/p/${encodeURIComponent(l.productId)}/connected/${encodeURIComponent(importId)}`);
     const jobUrl = new Map((Array.isArray(jobRels) ? jobRels : []).filter((j) => j && typeof j.id === 'string').map((j) => [j.id, onApp(j.url) ?? onHost(j.url)]));
     const links = { check: checkPage, jobs: (m.manifest.result?.jobs ?? []).map((j) => ({ id: j.id, url: jobUrl.get(j.id) ?? checkPage, ...(jobUrl.get(j.id) ? {} : { fallback: 'the check page' }) })) };
-    out({ ok: true, importId, releaseNo, again: r.status === 200, filesSent: sent, filesAlreadyThere: m.manifest.files.length - sent, diff, product: l.productName ?? l.productId, links, where: `in RevealWhy, under ${l.productName ?? 'your product'}: each job's verdict, its steps and screenshots, and the findings (${checkPage ?? 'the product page'})` });
+    // the check is stored, and its journeys may not be: said as it is, never as a full success (a server that says nothing: today's)
+    const j = r.data.journeys;
+    const partly = j && j.saved === false;
+    if (partly) process.exitCode = 1;
+    out({ ok: !partly, ...(partly ? { saved: true, code: String(j.code ?? 'journeys_not_saved'), why: `${String(j.message ?? 'The check was saved, but its journeys were not updated.')} Do not send the run again for this.` } : {}), importId, releaseNo, again: r.status === 200, filesSent: sent, filesAlreadyThere: m.manifest.files.length - sent, diff, product: l.productName ?? l.productId, links, where: `in RevealWhy, under ${l.productName ?? 'your product'}: each job's verdict, its steps and screenshots, and the findings (${checkPage ?? 'the product page'})` });
   }
 } else {
   fail('usage: node connect.mjs result|diff|jobs|status|start|finish|link|preview|upload (see the top of this file)');

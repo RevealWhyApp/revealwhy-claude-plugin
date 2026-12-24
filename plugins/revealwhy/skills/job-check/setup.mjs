@@ -68,7 +68,7 @@ else if (!yes) {
 }
 
 // 3. the guard: loaded only when Claude Code starts
-step('guard', true, 'If the plugin was installed in this session, restart Claude Code once so its guard (which keeps the test account file and the helpers in bounds) is loaded.');
+step('guard', true, 'Whether the guard is loaded, and everything else a walk needs, is checked by parties/doctor.mjs: it answers one line, or the one thing to fix.');
 
 // 4. the account variables a product file names (names only)
 const dir = one('--product');

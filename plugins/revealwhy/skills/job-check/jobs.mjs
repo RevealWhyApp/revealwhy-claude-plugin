@@ -29,7 +29,7 @@ const JOB_KEYS = ['id', 'role', 'goal', 'job', 'done_when', 'variants', 'critica
 // local only: kept in jobs.yaml, never in the stored list
 const JOB_LOCAL = ['steps_seen', 'last_check'];
 const ROLE_LOCAL = ['account_file'];
-const TOP_LOCAL = ['product', 'sites', 'dimensions', 'schema'];
+const TOP_LOCAL = ['product', 'sites', 'dimensions', 'schema', 'visitorPatience']; // the last: the product's setting, pulled with the list, never pushed
 
 const str = (v) => (typeof v === 'string' ? v.trim() : null);
 
@@ -223,7 +223,7 @@ export async function planList(list, accounts = null) {
     const limits = [...new Map([...(j.limits ?? []), ...found].map((l) => [l.rule, l])).values()].slice(0, 5);
     return { ...j, ...(limits.length ? { limits } : {}) };
   });
-  const SAY = { pay: 'look only up to the payment step', send: 'sends only to test addresses', sales: 'a plan or sales request: never sent', credential: 'a password, key or outside sign-in: never', not_own: 'edits records it did not make: needs the owner’s yes (JC_EDIT_EXISTING)' };
+  const SAY = { pay: 'look only up to the payment step', send: 'sends only to test addresses', sales: 'a plan or sales request: never sent', credential: 'a password, key or outside sign-in: never', not_own: 'edits records that were already there: goes and is logged; deleting them is refused' };
   const cell = (s) => String(s ?? '').replace(/\|/g, '/').replace(/\s+/g, ' ');
   // a role with no test account (no account_file in jobs.yaml) can't be walked signed in: said in its own row (G21)
   const used = new Set(jobs.flatMap(j => [j.role, ...(j.collaborators ?? [])]));
